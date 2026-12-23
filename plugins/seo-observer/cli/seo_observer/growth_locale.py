@@ -49,6 +49,9 @@ _STRINGS = {
         "comparison_suffix": " <span>против {0}</span>",
         "serp_comparison": "только сопоставимых проверок",
         "serp_no_cluster": "Без кластера",
+        "serp_keyword_set": "Набор ключей",
+        "serp_selection_note": '<p class="caption">В колонке выдачи показаны устройство и рынок, выбранные выше. Прочерк означает, что позиции для этой комбинации нет.</p>',
+        "serp_latest_chip": '<a href="positions.html" class="chip" title="Последний регулярный замер выдачи: {0}">Выдача · замер {1}</a>',
 
         "page_summary": "Сводка",
         "page_positions": "Позиции",

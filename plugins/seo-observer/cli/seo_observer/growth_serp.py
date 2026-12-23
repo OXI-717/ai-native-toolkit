@@ -84,17 +84,40 @@ def position_cell(measurements, query, source):
     engine = {"google_search_console": "google", "yandex_webmaster": "yandex"}.get(
         source
     )
-    values = []
-    for (eng, device, region, market), ms in grouped(measurements).items():
+    groups = grouped(measurements)
+    selected = next(iter(groups), None)
+    values, selected_rank = [], None
+    found_selected = False
+    for key, ms in groups.items():
+        eng, device, region, market = key
         m = ms[-1]
         if eng != engine or not m["source"].startswith("topvisor_"):
             continue
         rank = rank_for(m, query)
+        if key == selected:
+            found_selected, selected_rank = True, rank
         values.append(
-            f'<span class="source-detail" title="{esc(m["check_date"])} · {esc(region)}">'
-            f"{esc(market)} · {esc(DEVICES.get(device, device))}: {rank_label(rank)}</span>"
+            f'<span data-serp-rank data-serp-engine="{esc(eng)}" data-serp-device="{esc(device)}" '
+            f'data-serp-region="{esc(region)}" data-serp-market="{esc(market)}" '
+            f'data-rank="{esc(11 if rank == "outside_top10" else rank if rank is not None else "")}" '
+            f'title="{esc(m["check_date"])} · {esc(DEVICES.get(device, device))} · {esc(region)} · {esc(market)}"'
+            + ("" if key == selected else " hidden")
+            + f'>{rank_label(rank)}</span>'
         )
-    return Cell("".join(values) or "—", "")
+    fallback = '<span data-serp-rank-empty' + (' hidden' if found_selected else '') + '>—</span>'
+    sort_value = 11 if selected_rank == "outside_top10" else selected_rank if selected_rank is not None else ""
+    return Cell('<span data-serp-cell>' + ''.join(values) + fallback + '</span>', sort_value)
+
+
+def latest_measurement_chip(measurements):
+    """Show the latest regular observation, never promote an imported history point."""
+    from seo_observer.growth_dashboard import human_date
+
+    regular = [m for m in measurements if not m["historical"]]
+    if not regular:
+        return ""
+    latest = max(m["check_date"] for m in regular)
+    return _t("serp_latest_chip").format(esc(latest), esc(human_date(latest)))
 
 
 def _filters(groups):
@@ -208,6 +231,7 @@ def positions(measurements, growth):
             [
                 _t("query"),
                 _t("cluster"),
+                _t("serp_keyword_set"),
                 _t("serp_console_position"),
                 _t("serp_position")
                 if m["source"].startswith("topvisor_")
@@ -217,6 +241,7 @@ def positions(measurements, growth):
                 [
                     label(q),
                     label(m["keywords"][q]["cluster"]),
+                    label(m["keywords"][q].get("keyword_set") or "—"),
                     number(cabinet.get(q), 1),
                     rank_label(rank),
                 ]

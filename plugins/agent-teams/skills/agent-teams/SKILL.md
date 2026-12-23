@@ -9,6 +9,10 @@ Coordinate multiple autonomous agents working on a shared task list with direct 
 
 **Core principle:** Teams for collaboration with shared state. Subagents for focused tasks returning results. Don't use teams when subagents suffice.
 
+In a BB session (`BB_THREAD_ID` is set), implement each teammate or parallel assignment below as a visible child using `bb thread spawn --parent-self` or `bb_workflow_run`. Use `bb thread wait` or workflow completion for results. The native Agent examples below apply to standalone sessions.
+
+If the owner rules define an execution zone (`execution-zone.md`), start every BB teammate that writes files and every research sandbox in a working copy from the dispatcher named there, not in a git worktree of the canonical repository. If the zone is unavailable, follow that rule instead of falling back to the local disk. The lead stays in its own checkout.
+
 ## When to Use
 
 ```dot

@@ -8,6 +8,10 @@ SEO Hub and SEO Observer keep AI-search evidence dimensions separate:
 - `backlink`: a crawlable third-party page links to the target domain.
 - `branded`: the query itself is branded; this is a separate dimension, not a
   stronger mention/citation/backlink.
+- `sentiment`: how the AI answer characterizes the mentioned brand —
+  `positive`, `neutral`, `negative`, or `unknown` when unassessed (never
+  defaulted to neutral). Sentiment is an attribute of a mention, not a
+  separate presence signal.
 
 Quality negatives are explicit:
 
@@ -15,7 +19,10 @@ Quality negatives are explicit:
 - `missing conversion`: outcome attribution is missing a required conversion
   metric.
 - `changed basket`: the keyword/query basket changed between compared runs and
-  the result is `not comparable`.
+  the runs are not comparable (status `not_comparable`).
+- `changed scorer`: the sentiment assessment source (provider vs local
+  classifier, or a mixed set) differs between compared windows and the
+  sentiment shift is `not_comparable`.
 
 Synthetic smoke fixtures may exercise these states without calling paid
 providers or live native collectors.

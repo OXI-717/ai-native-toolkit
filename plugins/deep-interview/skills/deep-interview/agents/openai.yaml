@@ -1,5 +1,4 @@
 # Generated from plugins/deep-interview/skills/deep-interview/SKILL.md
 interface:
   display_name: "Deep Interview:Deep Interview"
-  short_description: "Use when a vague task needs a clarification interview and structured brief. Triggers — \"clarify task\", \"define requir..."
-  default_prompt: "Use `deep-interview`."
+  short_description: "Use when a vague task needs a clarification interview and structured brief. Triggers — \"clarify t..."

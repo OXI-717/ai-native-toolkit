@@ -4,16 +4,25 @@ import dataclasses
 import datetime as dt
 import hashlib
 import json
+import math
 import os
 import re
+import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import urlparse
+from zoneinfo import ZoneInfo
 
+from seo_observer.artifact_schemas import matches_artifact_schema
 from seo_observer.budget import BudgetGuard
-from seo_observer.config import CompetitorsConfig, ProjectConfig, compute_config_hash, observer_home
-from seo_observer.content_gap import ContentGapOptions as CompetitorReportOptions
-from seo_observer.content_gap import BriefAdapter, create_content_gap_report
+from seo_observer.config import (
+    CompetitorsConfig,
+    ConfigError,
+    ProjectConfig,
+    compute_config_hash,
+    observer_home,
+)
 from seo_observer.content_extract import (
     DEFAULT_MAX_RESPONSE_BYTES,
     DEFAULT_TIMEOUT_SECONDS,
@@ -21,22 +30,16 @@ from seo_observer.content_extract import (
     extract_pages,
     render_content_report_section,
 )
+from seo_observer.content_gap import BriefAdapter, create_content_gap_report
+from seo_observer.content_gap import ContentGapOptions as CompetitorReportOptions
 from seo_observer.dataforseo import DataForSEOAdapter, DataForSEOSource
-from seo_observer.yandex_search import (
-    DEFAULT_BASE_URL as DEFAULT_YANDEX_BASE_URL,
-)
-from seo_observer.yandex_search import YANDEX_SEARCH_ENDPOINT, YandexSerpProviderAdapter
-from seo_observer.topvisor import (
-    TOPVISOR_BASE_URL,
-    TOPVISOR_SNAPSHOTS_ENDPOINT,
-    PostJsonHttp,
-    TopvisorClient,
-    TopvisorCredentials,
-    TopvisorSerpProviderAdapter,
-    TopvisorSnapshotTransport,
-)
-from seo_observer.research import ExaHttpTransport, ExaResearchAdapter, FixtureResearchTransport, WebSearchAdapter
 from seo_observer.report_rendering import write_polished_report_artifacts
+from seo_observer.research import (
+    ExaHttpTransport,
+    ExaResearchAdapter,
+    FixtureResearchTransport,
+    WebSearchAdapter,
+)
 from seo_observer.serp import (
     CompetitorConfig,
     SerpKeywordSet,
@@ -45,9 +48,28 @@ from seo_observer.serp import (
     derive_competitor_metrics,
     generate_protocol_slots,
     keyword_set_hash,
+    neuro_block_state,
     normalized_host,
     normalized_keywords,
 )
+from seo_observer.serp_collection import weekly_check
+from seo_observer.serp_storage import ensure_schema
+from seo_observer.topvisor import (
+    CHECK_POLL_SECONDS,
+    CHECK_TIMEOUT_SECONDS,
+    TOPVISOR_BASE_URL,
+    TOPVISOR_SNAPSHOTS_ENDPOINT,
+    PostJsonHttp,
+    TopvisorClient,
+    TopvisorCredentials,
+    TopvisorError,
+    TopvisorSerpProviderAdapter,
+    TopvisorSnapshotTransport,
+)
+from seo_observer.yandex_search import (
+    DEFAULT_BASE_URL as DEFAULT_YANDEX_BASE_URL,
+)
+from seo_observer.yandex_search import YANDEX_SEARCH_ENDPOINT, YandexSerpProviderAdapter
 
 
 def _market_for_keyword_set(config: ProjectConfig, keyword_set: Any) -> Any | None:
@@ -80,6 +102,33 @@ DISCOVERY_COMMAND = "competitors.discover"
 AUDIT_COMMAND = "competitors.audit"
 RESEARCH_COMMAND = "competitors.research"
 DOMAIN_RE = re.compile(r"^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9][a-z0-9-]{1,61}$")
+
+# The production `_JsonHttpTransport` lets network failures (URLError/OSError,
+# timeouts), malformed JSON, and non-object responses escape without wrapping
+# them in `TopvisorError`; every Topvisor call site must land them in the same
+# named audit error instead of a traceback. `json.JSONDecodeError` is caught
+# explicitly (it is a ValueError) so unrelated ValueErrors stay loud.
+_TOPVISOR_TRANSPORT_FAILURES = (TopvisorError, OSError, json.JSONDecodeError, ConfigError)
+
+
+class _AuditAbort(Exception):
+    """The audit stops with a structured provider error.
+
+    Raised instead of letting a vendor failure escape as a traceback or -
+    worse - letting a run with no snapshot evidence write an empty, successful
+    report. `serp_snapshot` carries the Topvisor decision trail into the
+    manifest even when the audit aborts.
+    """
+
+    def __init__(
+        self,
+        error: dict[str, Any],
+        *,
+        serp_snapshot: dict[str, Any] | None = None,
+    ) -> None:
+        self.error = error
+        self.serp_snapshot = serp_snapshot
+        super().__init__(str(error.get("safe_message") or error.get("code") or "audit aborted"))
 
 
 class CompetitorProviderAdapter(Protocol):
@@ -443,13 +492,26 @@ def _topvisor_audit_adapter(
     config: ProjectConfig,
     env: dict[str, str] | None,
     transport_factory: Any | None,
-) -> TopvisorSerpProviderAdapter:
-    """Builds the Topvisor adapter from a market: two auth values and a date.
+    options: CompetitorAuditOptions,
+    slots: list[Any],
+    storage: Any | None = None,
+    sleep: Callable[[float], None] = time.sleep,
+    monotonic: Callable[[], float] = time.monotonic,
+) -> tuple[TopvisorSerpProviderAdapter, dict[str, Any]]:
+    """Builds the Topvisor adapter and resolves which snapshot date to read.
 
     Topvisor requires an "account id + key" pair rather than a single token, so
     the market declares `user_id_env` alongside `credential_env`. A missing one
     is an error naming the variable: without it, a "failed" message gives no hint
     about what exactly to report.
+
+    The date the audit reads is resolved here, before any slot is fetched:
+    a date pinned in `snapshot_date` is used as-is, otherwise the newest date
+    in the `--start`/`--end` window that has snapshots for every region/device
+    the slots need. An empty window does not silently produce an empty audit:
+    with a positive `weekly_budget_rub` a paid check is priced, reserved
+    durably, run, and waited on; without it the run aborts with
+    `TOPVISOR_NO_SNAPSHOTS_IN_WINDOW`.
     """
 
     if transport_factory is None:
@@ -470,13 +532,21 @@ def _topvisor_audit_adapter(
             f"market {market.id!r} requires project_id: Topvisor stores keywords "
             "in a persistent project, and creating one per run would lose history"
         )
-    snapshot_date = str(
-        fields.get("snapshot_date")
-        or dt.datetime.now(dt.UTC).strftime("%Y-%m-%d")
-    )
     client = TopvisorClient(
         PostJsonHttp(transport_factory(TOPVISOR_BASE_URL)),
         TopvisorCredentials(user_id=str(user_id), api_key=str(api_key)),
+    )
+    snapshot_date, snapshot_meta = _resolve_topvisor_snapshot_date(
+        client,
+        market,
+        project_id=str(project_id),
+        tenant=config.project.namespace,
+        options=options,
+        slots=slots,
+        storage=storage,
+        now=dt.datetime.now(dt.UTC),
+        sleep=sleep,
+        monotonic=monotonic,
     )
     return TopvisorSerpProviderAdapter(
         TopvisorSnapshotTransport(
@@ -487,7 +557,302 @@ def _topvisor_audit_adapter(
         ),
         search_engine=market.search_engine or "google",
         language_code=market.language or "ru",
-    )
+    ), snapshot_meta
+
+
+def _resolve_topvisor_snapshot_date(
+    client: TopvisorClient,
+    market: Any,
+    *,
+    project_id: str,
+    tenant: str,
+    options: CompetitorAuditOptions,
+    slots: list[Any],
+    storage: Any | None,
+    now: dt.datetime,
+    sleep: Callable[[float], None],
+    monotonic: Callable[[], float],
+) -> tuple[str, dict[str, Any]]:
+    """Pick the snapshot date the audit reads, triggering a check if needed.
+
+    Order of preference: the operator-pinned `snapshot_date`, the newest date
+    with snapshots inside the audit window, then today's check if one already
+    ran, and only then a new paid check. Reusing today's check is what makes a
+    repeated same-day audit idempotent: the weekly cron or a previous audit run
+    may already have paid for it.
+
+    The paid submission itself goes through the durable weekly reservation
+    (`weekly_check` / `serp_check_runs`): `run_check` is non-idempotent, so the
+    reservation row is what arbitrates two concurrent audits and keeps audits
+    on sequential days inside one `weekly_budget_rub`.
+    """
+
+    fields = getattr(market, "fields", {}) or {}
+    # Topvisor dates are vendor-local; Europe/Moscow matches the weekly
+    # collector's check_date so an audit and a cron run agree on "today".
+    today = dt.datetime.now(ZoneInfo("Europe/Moscow")).date().isoformat()
+    start, end = _audit_window(options)
+    meta: dict[str, Any] = {
+        "provider": getattr(market, "provider", None),
+        "project_id": project_id,
+        "window": [start, end],
+        "check_triggered": False,
+        "check_price_rub": None,
+    }
+    if not slots:
+        # Nothing to read: a paid check for an empty protocol buys nothing.
+        return today, {**meta, "snapshot_date": None, "date_source": "no_slots"}
+    pinned = fields.get("snapshot_date")
+    if pinned is not None:
+        date = str(pinned)
+        meta = {**meta, "snapshot_date": date, "date_source": "pinned"}
+        try:
+            dates = _topvisor_slot_dates(client, market, slots, project_id=project_id, date1=date, date2=date)
+        except _TOPVISOR_TRANSPORT_FAILURES as exc:
+            raise _AuditAbort(
+                _error(
+                    "TOPVISOR_SNAPSHOT_DATES_FAILED",
+                    f"Topvisor did not report check dates for market {market.id!r}: {exc}",
+                    {"market": market.id, "project_id": project_id},
+                    provider="topvisor",
+                ),
+                serp_snapshot=meta,
+            ) from exc
+        if date not in dates:
+            raise _AuditAbort(
+                _error(
+                    "TOPVISOR_NO_SNAPSHOTS_IN_WINDOW",
+                    f"Topvisor has no snapshots on the pinned snapshot_date {date}; "
+                    "a fresh check cannot recreate a historical date.",
+                    {"market": market.id, "project_id": project_id, "snapshot_date": date},
+                    provider="topvisor",
+                ),
+                serp_snapshot=meta,
+            )
+        return date, meta
+
+    try:
+        dates = _topvisor_slot_dates(
+            client,
+            market,
+            slots,
+            project_id=project_id,
+            date1=min(start, today),
+            date2=max(end, today),
+        )
+    except _TOPVISOR_TRANSPORT_FAILURES as exc:
+        raise _AuditAbort(
+            _error(
+                "TOPVISOR_SNAPSHOT_DATES_FAILED",
+                f"Topvisor did not report check dates for market {market.id!r}: {exc}",
+                {"market": market.id, "project_id": project_id},
+                provider="topvisor",
+            ),
+            serp_snapshot=meta,
+        ) from exc
+    in_window = [d for d in dates if start <= d <= end]
+    if in_window:
+        date = max(in_window)
+        return date, {**meta, "snapshot_date": date, "date_source": "window"}
+    if today in dates:
+        return today, {**meta, "snapshot_date": today, "date_source": "today_check"}
+
+    budget_rub = _topvisor_check_budget_rub(market)
+    if not budget_rub:
+        raise _AuditAbort(
+            _error(
+                "TOPVISOR_NO_SNAPSHOTS_IN_WINDOW",
+                f"Topvisor has no snapshots in {start}..{end} for market {market.id!r} "
+                "and a paid check is not covered by weekly_budget_rub.",
+                {
+                    "market": market.id,
+                    "project_id": project_id,
+                    "window": [start, end],
+                    "price_rub": None,
+                    "weekly_budget_rub": budget_rub,
+                    "reason": "check_not_budgeted",
+                },
+                provider="topvisor",
+            ),
+            serp_snapshot=meta,
+        )
+    if storage is None:
+        # Fail closed: a non-idempotent paid endpoint must not be reached
+        # without the durable weekly reservation that arbitrates duplicates.
+        raise _AuditAbort(
+            _error(
+                "TOPVISOR_CHECK_FAILED",
+                f"A paid Topvisor check for market {market.id!r} requires the durable "
+                "weekly reservation (serp_check_runs), but no storage was provided.",
+                {"market": market.id, "project_id": project_id, "reason": "reservation_store_missing"},
+                provider="topvisor",
+            ),
+            serp_snapshot=meta,
+        )
+    # Pre-submission state: the wait after the check requires positions_time to
+    # advance past it, so an earlier same-day check cannot satisfy the
+    # predicate before the newly paid run is under way.
+    try:
+        baseline_state = client.project_state(project_id=project_id)
+    except _TOPVISOR_TRANSPORT_FAILURES as exc:
+        raise _AuditAbort(
+            _error(
+                "TOPVISOR_CHECK_FAILED",
+                f"Topvisor project state for market {market.id!r} could not be read "
+                f"before the paid check: {exc}",
+                {"market": market.id, "project_id": project_id},
+                provider="topvisor",
+            ),
+            serp_snapshot=meta,
+        ) from exc
+    baseline_positions_time = str(baseline_state.get("positions_time") or "")
+    storage.bootstrap()
+    ensure_schema(storage)
+    try:
+        reservation = weekly_check(
+            storage,
+            client,
+            tenant=tenant,
+            project_id=project_id,
+            budget=budget_rub,
+            now=now,
+        )
+    except _TOPVISOR_TRANSPORT_FAILURES as exc:
+        # weekly_check has already marked the week's attempt 'uncertain'.
+        raise _AuditAbort(
+            _error(
+                "TOPVISOR_CHECK_FAILED",
+                f"Topvisor check for market {market.id!r} did not complete: {exc}",
+                {"market": market.id, "project_id": project_id},
+                provider="topvisor",
+            ),
+            serp_snapshot=meta,
+        ) from exc
+    status = str(reservation.get("status") or "")
+    meta["check_price_rub"] = reservation.get("price_rub")
+    if status != "submitted":
+        reasons = {
+            "disabled": ("check_not_budgeted", "and a paid check is not covered by weekly_budget_rub."),
+            "over_budget": ("check_over_budget", "and the priced check exceeds weekly_budget_rub."),
+            "already_attempted": (
+                "check_already_attempted_this_week",
+                ("and this week's paid check attempt was already used; rerun the "
+                "audit once that check has completed."),
+            ),
+        }
+        reason, message = reasons.get(status, (f"reservation_{status}", "and the paid check was not submitted."))
+        details = {
+            "market": market.id,
+            "project_id": project_id,
+            "window": [start, end],
+            "price_rub": reservation.get("price_rub"),
+            "weekly_budget_rub": budget_rub,
+            "reason": reason,
+        }
+        if reservation.get("week"):
+            details["week"] = reservation["week"]
+        raise _AuditAbort(
+            _error(
+                "TOPVISOR_NO_SNAPSHOTS_IN_WINDOW",
+                f"Topvisor has no snapshots in {start}..{end} for market {market.id!r} {message}",
+                details,
+                provider="topvisor",
+            ),
+            serp_snapshot=meta,
+        )
+    meta["check_triggered"] = True
+    try:
+        client.wait_for_check(
+            project_id=project_id,
+            check_date=today,
+            timeout_seconds=_positive_float(fields.get("check_timeout_seconds"), CHECK_TIMEOUT_SECONDS),
+            poll_seconds=_positive_float(fields.get("check_poll_seconds"), CHECK_POLL_SECONDS),
+            sleep=sleep,
+            monotonic=monotonic,
+            baseline_positions_time=baseline_positions_time,
+        )
+    except _TOPVISOR_TRANSPORT_FAILURES as exc:
+        raise _AuditAbort(
+            _error(
+                "TOPVISOR_CHECK_FAILED",
+                f"Topvisor check for market {market.id!r} did not complete: {exc}",
+                {"market": market.id, "project_id": project_id, "price_rub": reservation.get("price_rub")},
+                provider="topvisor",
+            ),
+            serp_snapshot=meta,
+        ) from exc
+    return today, {**meta, "snapshot_date": today, "date_source": "check_triggered"}
+
+
+def _topvisor_slot_dates(
+    client: TopvisorClient,
+    market: Any,
+    slots: list[Any],
+    *,
+    project_id: str,
+    date1: str,
+    date2: str,
+) -> set[str]:
+    """Snapshot dates common to every region/device the audit will read.
+
+    A date missing from even one needed combination stays unusable: the audit
+    reads all slots on a single date, so a partially covered date would fail
+    the remaining slots anyway.
+    """
+
+    combos = sorted({(str(slot.region_id), str(slot.device)) for slot in slots})
+    common: set[str] | None = None
+    for region_key, device in combos:
+        dates = set(
+            client.snapshot_dates(
+                project_id=project_id,
+                search_engine=getattr(market, "search_engine", None) or "google",
+                region_key=region_key,
+                region_lang=getattr(market, "language", None) or "ru",
+                device=device,
+                date1=date1,
+                date2=date2,
+            )
+        )
+        common = dates if common is None else common & dates
+        if not common:
+            break
+    return common or set()
+
+
+def _topvisor_check_budget_rub(market: Any) -> float:
+    """Cap for an audit-triggered paid check.
+
+    Reuses `weekly_budget_rub` — the owner-set knob that already authorizes
+    paid Topvisor checks. Absent or non-positive means checks are off, and
+    `--allow-paid` does not override an unconfigured budget.
+    """
+
+    fields = getattr(market, "fields", {}) or {}
+    try:
+        value = float(fields.get("weekly_budget_rub") or 0)
+    except (TypeError, ValueError):
+        return 0.0
+    return value if math.isfinite(value) and value > 0 else 0.0
+
+
+def _audit_window(options: CompetitorAuditOptions) -> tuple[str, str]:
+    start, end = str(options.start), str(options.end)
+    try:
+        first, last = dt.date.fromisoformat(start), dt.date.fromisoformat(end)
+    except ValueError:
+        raise ValueError("audit --start/--end must be ISO dates (YYYY-MM-DD)") from None
+    if first > last:
+        raise ValueError("audit --start is after --end")
+    return start, end
+
+
+def _positive_float(value: Any, default: float) -> float:
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        return default
+    return parsed if math.isfinite(parsed) and parsed > 0 else default
 
 
 def audit_competitors(
@@ -504,15 +869,17 @@ def audit_competitors(
     output_dir = options.output_dir or _default_output_dir(config.project.namespace)
     observed_at = _utc_now()
     keyword_set = _resolve_audit_keyword_set(config, options)
+    market = _market_for_keyword_set(config, keyword_set)
     source = _audit_serp_source(config, keyword_set, options)
     slots = generate_protocol_slots(keyword_set, source)
-    budget = budget_guard or _audit_budget_guard(config, options, planned_calls=len(slots))
+    budget = budget_guard or _audit_budget_guard(config, options, planned_calls=len(slots), market=market)
     errors: list[dict[str, Any]] = []
     source_requests: list[dict[str, Any]] = []
     source_request_ids: list[str] = []
     total_cost = 0.0
     quality = "local-only"
     observations: list[dict[str, Any]] = []
+    serp_snapshot: dict[str, Any] | None = None
 
     if provider_mode == "artifact":
         cached = _read_cached_serp_extract(output_dir)
@@ -539,6 +906,7 @@ def audit_competitors(
             errors=[],
             ok=True,
             baseline=_select_audit_baseline(options, storage=storage, protocol_hashes=[slot.protocol_hash for slot in slots]),
+            serp_snapshot=_restored_serp_snapshot(cached),
         )
 
     if provider_mode not in {"fixture", "live"}:
@@ -560,9 +928,7 @@ def audit_competitors(
         )
 
     if provider_mode == "live":
-        readiness = _serp_readiness(
-            config, env=env or {}, market=_market_for_keyword_set(config, keyword_set)
-        )
+        readiness = _serp_readiness(config, env=env or {}, market=market)
         if not options.allow_paid:
             return _write_audit_result(
                 config=config,
@@ -597,26 +963,31 @@ def audit_competitors(
                 ok=False,
                 baseline={"snapshot": None, "source": None, "reason": "not_found"},
             )
-        preflight_error = budget.preflight()
-        if preflight_error is not None:
-            return _write_audit_result(
-                config=config,
-                options=options,
-                output_dir=output_dir,
-                keyword_set=keyword_set,
-                expected_slots=slots,
-                observations=[],
-                source_requests=[],
-                source_quality="unsupported",
-                budget={**budget.manifest(), "provider_mode": provider_mode, "allow_paid": options.allow_paid},
-                source_request_ids=[],
-                cost_usd=0.0,
-                errors=[preflight_error],
-                ok=False,
-                baseline={"snapshot": None, "source": None, "reason": "not_found"},
-            )
+        # The Topvisor branch carries its own budget policy: the paid check
+        # is priced in RUB and capped by the market's weekly_budget_rub
+        # inside the snapshot-date resolver. The shared USD preflight would
+        # reject a Topvisor-only project (no [providers.dataforseo]
+        # per_run_budget_usd) before this branch is ever reached.
+        if not _is_topvisor_market(market):
+            preflight_error = budget.preflight()
+            if preflight_error is not None:
+                return _write_audit_result(
+                    config=config,
+                    options=options,
+                    output_dir=output_dir,
+                    keyword_set=keyword_set,
+                    expected_slots=slots,
+                    observations=[],
+                    source_requests=[],
+                    source_quality="unsupported",
+                    budget={**budget.manifest(), "provider_mode": provider_mode, "allow_paid": options.allow_paid},
+                    source_request_ids=[],
+                    cost_usd=0.0,
+                    errors=[preflight_error],
+                    ok=False,
+                    baseline={"snapshot": None, "source": None, "reason": "not_found"},
+                )
         if adapter is None:
-            market = _market_for_keyword_set(config, keyword_set)
             if market is not None and market.search_engine == "yandex":
                 if transport_factory is None:
                     raise ValueError("live competitor audit requires a transport factory")
@@ -634,11 +1005,36 @@ def audit_competitors(
                 )
             elif market is not None and market.provider.startswith("topvisor_"):
                 # Topvisor is read from an already-taken snapshot: it scans the
-                # whole project at once, so triggering a check from the
-                # per-keyword loop would mean a paid run per keyword.
-                adapter = _topvisor_audit_adapter(
-                    market, config=config, env=env, transport_factory=transport_factory
-                )
+                # whole project at once, so the paid check is triggered once up
+                # front by the date resolver, never from the per-keyword loop.
+                try:
+                    adapter, serp_snapshot = _topvisor_audit_adapter(
+                        market,
+                        config=config,
+                        env=env,
+                        transport_factory=transport_factory,
+                        options=options,
+                        slots=slots,
+                        storage=storage,
+                    )
+                except _AuditAbort as exc:
+                    return _write_audit_result(
+                        config=config,
+                        options=options,
+                        output_dir=output_dir,
+                        keyword_set=keyword_set,
+                        expected_slots=slots,
+                        observations=[],
+                        source_requests=[],
+                        source_quality="unsupported",
+                        budget={**budget.manifest(), "provider_mode": provider_mode, "allow_paid": options.allow_paid},
+                        source_request_ids=[],
+                        cost_usd=0.0,
+                        errors=[exc.error],
+                        ok=False,
+                        baseline={"snapshot": None, "source": None, "reason": "not_found"},
+                        serp_snapshot=exc.serp_snapshot,
+                    )
             else:
                 provider = config.providers.get("dataforseo")
                 if transport_factory is None or provider is None:
@@ -675,6 +1071,12 @@ def audit_competitors(
             baseline={"snapshot": None, "source": None, "reason": "not_found"},
         )
 
+    row_observed_at = observed_at
+    if serp_snapshot and serp_snapshot.get("snapshot_date"):
+        # Rows are evidence from the vendor's check date, not from the moment
+        # the audit reran: stored extracts and trend/baseline consumers must
+        # attribute old rankings to the date Topvisor observed them.
+        row_observed_at = str(serp_snapshot["snapshot_date"])
     for slot in slots:
         result = adapter.fetch_organic_serp(
             slot.keyword,
@@ -689,7 +1091,7 @@ def audit_competitors(
         total_cost += _provider_cost(result)
         errors.extend(_result_errors(result))
         quality = _aggregate_quality(provider_mode, result, errors)
-        observations.extend(_normalize_serp_result_rows(result.get("rows") or [], slot, config.competitor_config, observed_at, result))
+        observations.extend(_normalize_serp_result_rows(result.get("rows") or [], slot, config.competitor_config, row_observed_at, result))
 
     return _write_audit_result(
         config=config,
@@ -706,6 +1108,7 @@ def audit_competitors(
         errors=errors,
         ok=False if provider_mode == "live" and errors else not bool(errors and config.sources.get("serp") and config.sources["serp"].required),
         baseline=_select_audit_baseline(options, storage=storage, protocol_hashes=[slot.protocol_hash for slot in slots]),
+        serp_snapshot=serp_snapshot,
     )
 
 
@@ -1364,6 +1767,22 @@ def _normalize_serp_result_rows(
 ) -> list[dict[str, Any]]:
     request_ids = _provider_request_ids(result)
     request_id = request_ids[0] if request_ids else "local:serp"
+    dict_rows = [row for row in rows if isinstance(row, dict)]
+    # The same neuro-block detector the slot adapter runs (serp.py): live
+    # audit collections must not silently skip the signal. Page-level block
+    # info rides on the provider result; row feature markers ride on rows.
+    neuro_block = neuro_block_state(
+        {"neuro_block": result["neuro_block"]}
+        if isinstance(result.get("neuro_block"), dict)
+        else {},
+        dict_rows,
+    )
+    cited_hosts = (
+        frozenset(neuro_block["cited_hosts"])
+        if neuro_block is not None
+        and not (neuro_block["present"] and not neuro_block["cited_hosts"])
+        else None
+    )
     observations = []
     for raw_position, row in enumerate(rows, start=1):
         if not isinstance(row, dict):
@@ -1401,6 +1820,11 @@ def _normalize_serp_result_rows(
             "title": row.get("title"),
             "snippet": row.get("description", row.get("snippet")),
             "serp_features": _serp_features(row),
+            # None when the provider exposed no neuro-block signal for this
+            # SERP: "not measured", never "content absent" (references/serp.md).
+            "neuro_block_cited": (
+                host in cited_hosts if cited_hosts is not None else None
+            ),
             "classification": classification["classification"],
             "competitor_id": classification["competitor_id"],
             "competitor_name": classification["competitor_name"],
@@ -1433,6 +1857,7 @@ def _write_audit_result(
     errors: list[dict[str, Any]],
     ok: bool,
     baseline: dict[str, Any],
+    serp_snapshot: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     output_dir.mkdir(parents=True, exist_ok=True)
     source = _audit_serp_source(config, keyword_set, options)
@@ -1477,6 +1902,10 @@ def _write_audit_result(
         "source_requests": source_requests,
         "quality_summary": {"overall": source_quality},
     }
+    if serp_snapshot is not None:
+        # Persisted so an artifact-mode replay of this audit keeps the snapshot
+        # provenance instead of rewriting the manifest/report without it.
+        extract["serp_snapshot"] = serp_snapshot
     metrics = {
         "schema": "seo-observer.competitor_metrics.v1",
         "keyword_set_id": keyword_set.id,
@@ -1502,6 +1931,7 @@ def _write_audit_result(
         source_quality=source_quality,
         cost_usd=cost_usd,
         errors=errors,
+        serp_snapshot=serp_snapshot,
     )
     extract_path.write_text(_json_text(extract), encoding="utf-8")
     metrics_path.write_text(_json_text(metrics), encoding="utf-8")
@@ -1542,6 +1972,8 @@ def _write_audit_result(
         "artifacts": artifacts,
         "source_request_ids": source_request_ids,
     }
+    if serp_snapshot is not None:
+        manifest["serp_snapshot"] = serp_snapshot
     if polished.pdf_error:
         manifest["pdf_error"] = {
             "code": "COMPETITOR_AUDIT_PDF_RENDER_FAILED",
@@ -1560,12 +1992,13 @@ def _write_audit_result(
         "provider_mode": options.provider_mode,
         "sources": {
             "serp": {
-                "provider": config.sources.get("serp").fields.get("provider") if config.sources.get("serp") else None,
+                "provider": (config.sources["serp"].fields or {}).get("provider") if "serp" in config.sources else None,
                 "quality": source_quality,
                 "required": bool(config.sources.get("serp") and config.sources["serp"].required),
                 "source_request_ids": source_request_ids,
             }
         },
+        "serp_snapshot": serp_snapshot,
         "artifacts": response_artifacts,
         "cost": {"provider_cost_usd": round(float(cost_usd), 6), "currency": "USD"},
         "report_path": str(report_path),
@@ -1584,6 +2017,7 @@ def _render_audit_report(
     source_quality: str,
     cost_usd: float,
     errors: list[dict[str, Any]],
+    serp_snapshot: dict[str, Any] | None = None,
 ) -> str:
     owned = metrics.get("owned") or []
     competitors = metrics.get("competitors") or []
@@ -1603,6 +2037,12 @@ def _render_audit_report(
         f"- Conclusion: `{metrics['conclusion_status']}`",
         f"- Quality: `{source_quality}`",
         f"- Provider cost: `${round(float(cost_usd), 6)}`",
+    ]
+    # The snapshot date states which vendor check the slice is built on: for
+    # Topvisor it is the evidence date, not the day the audit ran.
+    if serp_snapshot and serp_snapshot.get("snapshot_date"):
+        lines.append(f"- Snapshot date: `{serp_snapshot['snapshot_date']}`")
+    lines += [
         "",
         "## Owned Domain Visibility",
     ]
@@ -1826,7 +2266,7 @@ def _resolve_research_keyword_set(config: ProjectConfig, options: CompetitorRese
         id=selected.id,
         keywords=keywords,
         locale=selected.locale,
-        regions=selected.regions or config.default_regions,
+        regions=selected.regions,
         devices=selected.devices or config.default_devices or ("desktop",),
         weight=selected.weight if selected.weight is not None else 1.0,
     )
@@ -1840,13 +2280,13 @@ def _research_query(keyword_set: SerpKeywordSet) -> str:
 def _read_research_extract(output_dir: Path) -> dict[str, Any] | None:
     path = output_dir / "research-extract.json"
     value = _read_json_artifact(path) if path.is_file() else {}
-    return value if value.get("schema") == "seo-observer.research_extract.v1" else None
+    return value if matches_artifact_schema(value.get("schema"), "seo-observer.research_extract.v1") else None
 
 
 def _read_content_extract(output_dir: Path) -> dict[str, Any] | None:
     path = output_dir / "content-extract.json"
     value = _read_json_artifact(path) if path.is_file() else {}
-    return value if value.get("schema") == "seo-observer.content_extract.v1" else None
+    return value if matches_artifact_schema(value.get("schema"), "seo-observer.content_extract.v1") else None
 
 
 def _research_source_request(label: str, result: dict[str, Any], observed_at: str) -> dict[str, Any]:
@@ -1932,7 +2372,7 @@ def _select_audit_baseline(
 ) -> dict[str, Any]:
     if options.baseline_artifact is not None:
         snapshot = _read_json_artifact(Path(options.baseline_artifact))
-        baseline_hashes = set(str(item) for item in snapshot.get("protocol_hashes") or [])
+        baseline_hashes = {str(item) for item in snapshot.get("protocol_hashes") or []}
         current_hashes = set(protocol_hashes)
         if not baseline_hashes:
             reason = "protocol_missing"
@@ -1966,9 +2406,22 @@ def _read_cached_serp_extract(output_dir: Path) -> dict[str, Any] | None:
     if not path.is_file():
         return None
     value = _read_json_artifact(path)
-    if value.get("schema") == "seo-observer.serp_extract.v1":
+    if matches_artifact_schema(value.get("schema"), "seo-observer.serp_extract.v1"):
         return value
     return None
+
+
+def _restored_serp_snapshot(cached: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Snapshot provenance persisted by the live run, restored on replay."""
+
+    if cached is None:
+        return None
+    snapshot = cached.get("serp_snapshot")
+    return snapshot if isinstance(snapshot, dict) else None
+
+
+def _is_topvisor_market(market: Any | None) -> bool:
+    return market is not None and str(getattr(market, "provider", "") or "").startswith("topvisor_")
 
 
 def _cached_serp_extract_matches(
@@ -1980,7 +2433,7 @@ def _cached_serp_extract_matches(
     return (
         extract.get("keyword_set_id") == keyword_set.id
         and extract.get("keyword_set_hash") == keyword_set_hash(keyword_set.keywords)
-        and set(str(item) for item in extract.get("protocol_hashes") or []) == set(protocol_hashes)
+        and {str(item) for item in extract.get("protocol_hashes") or []} == set(protocol_hashes)
     )
 
 
@@ -2239,8 +2692,7 @@ def _entry_domains(patterns: tuple[str, ...]) -> list[str]:
     domains = []
     for pattern in patterns:
         normalized = _canonical_pattern(pattern)
-        if normalized.startswith("*."):
-            normalized = normalized[2:]
+        normalized = normalized.removeprefix("*.")
         domain = _canonical_domain(normalized)
         if domain:
             domains.append(domain)
@@ -2311,7 +2763,7 @@ def _source_request_ids(rows: list[Any]) -> list[str]:
 
 
 def _provider_request_ids(result: dict[str, Any]) -> list[str]:
-    metadata = result.get("metadata") if isinstance(result.get("metadata"), dict) else {}
+    metadata = result["metadata"] if isinstance(result.get("metadata"), dict) else {}
     return [str(item) for item in metadata.get("provider_request_ids") or [] if item]
 
 
@@ -2320,7 +2772,7 @@ def _result_errors(result: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _provider_cost(result: dict[str, Any]) -> float:
-    cost = result.get("cost") if isinstance(result.get("cost"), dict) else {}
+    cost = result["cost"] if isinstance(result.get("cost"), dict) else {}
     return _float(cost.get("provider_cost_usd"))
 
 
@@ -2329,7 +2781,7 @@ def _source_requests_cost(rows: list[Any]) -> float:
     for row in rows:
         if not isinstance(row, dict):
             continue
-        cost = row.get("cost") if isinstance(row.get("cost"), dict) else {}
+        cost = row["cost"] if isinstance(row.get("cost"), dict) else {}
         total += _float(cost.get("provider_cost_usd"))
     return round(total, 6)
 
@@ -2350,7 +2802,7 @@ def _read_cached_extract(output_dir: Path) -> dict[str, Any] | None:
         value = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return None
-    if isinstance(value, dict) and value.get("schema") == "seo-observer.competitor_extract.v1":
+    if isinstance(value, dict) and matches_artifact_schema(value.get("schema"), "seo-observer.competitor_extract.v1"):
         return value
     return None
 
@@ -2389,7 +2841,26 @@ def _budget_guard(config: ProjectConfig, options: CompetitorDiscoveryOptions, *,
     )
 
 
-def _audit_budget_guard(config: ProjectConfig, options: CompetitorAuditOptions, *, planned_calls: int) -> BudgetGuard:
+def _audit_budget_guard(
+    config: ProjectConfig, options: CompetitorAuditOptions, *, planned_calls: int, market: Any | None = None
+) -> BudgetGuard:
+    if _is_topvisor_market(market):
+        # Market-specific budget policy: a Topvisor check is priced in RUB and
+        # capped by the market's weekly_budget_rub when the snapshot date is
+        # resolved, so the guard carries no DataForSEO USD budgets. Without
+        # this, a Topvisor-only project (no [providers.dataforseo]) would be
+        # rejected by the shared USD preflight before reaching the branch.
+        return BudgetGuard(
+            command=AUDIT_COMMAND,
+            project=config.project.namespace,
+            provider="topvisor",
+            provider_mode=options.provider_mode,
+            allow_paid=options.allow_paid,
+            planned_calls=planned_calls,
+            per_run_budget_usd=None,
+            monthly_budget_usd=None,
+            estimated_cost_usd=None,
+        )
     provider = config.providers.get("dataforseo")
     return BudgetGuard(
         command=AUDIT_COMMAND,
@@ -2506,7 +2977,7 @@ def _sha256_bytes(value: bytes) -> str:
 
 
 def _utc_now() -> str:
-    return dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+    return dt.datetime.now(dt.UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
 def _int(value: Any) -> int:

@@ -1,5 +1,5 @@
 {
   "name": "context-handoff",
   "description": "Preserve session context across /compact and /clear",
-  "version": "0.1.0"
+  "version": "0.1.1"
 }

@@ -108,8 +108,7 @@ def normalize_citation_domain(domain: object) -> str:
     else:
         value = value.split("/", 1)[0].split(":", 1)[0]
     value = value.rstrip(".")
-    if value.startswith("www."):
-        value = value[4:]
+    value = value.removeprefix("www.")
     return value
 
 

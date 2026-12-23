@@ -50,11 +50,16 @@ Project config schema is in `$PLUGIN_ROOT/references/project-config.md`: it uses
    use documented Python APIs only when the user asked for local artifact work.
 4. Interpret quality before conclusions. Label evidence as `missing`,
    `partial`, `stale`, `local-only`, or `not comparable` / `not_comparable`
-   when the CLI/artifact metadata says so. Explain what can and cannot be
-   inferred from that state.
+   when the CLI/artifact metadata says so. Keep the four claim statuses apart
+   (source fact, stakeholder statement, hypothesis, verified result); a read error or timeout is never zero.
+   Agent-side material goes through `scripts/source_store.py` (`data-contract.md`).
 5. Cite artifacts: include generated snapshot/report paths, hashes, config path,
    and source/status metadata. Never expose credentials, raw private payloads,
    row-level users, exact local-only business values, or production secrets.
+
+Offline activation evidence: use `activation-report` to compose existing behavior and server account audits without repeating live calls. Read `behavior.md`; never interpret separate populations as an ordered conversion funnel.
+
+Behavior analysis: when explicitly requested, use `behavior` with an explicit completed-day window. Read `$PLUGIN_ROOT/references/behavior.md` before interpreting results. Shared counters are collected once; goal visits are not an ordered funnel or confirmed new accounts.
 
 ## Progressive Disclosure
 

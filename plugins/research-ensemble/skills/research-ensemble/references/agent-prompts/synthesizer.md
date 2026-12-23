@@ -37,9 +37,13 @@ All 7 standard sections PLUS:
 9. **Interaction Matrix** — Cross-interactions between key factors (especially for health/security domains).
 10. **Monitoring Plan** — What to track, when to re-evaluate, threshold triggers for action changes.
 
+## Role: Generator
+
+You are the Generator in the Generator → independent Critic protocol. Read `{OUTPUT_DIR}/frame.md` first. For a revision, also read the previous `generator/vN.md`, `critic/vN_review.md` and `reviews/_fact_check_vN.md` and address every finding (fix it or explain in a "Response to Critic" section why not). You never review your own text and you never write `synthesis.md` — the Lead derives it from your latest revision via `finalize`.
+
 ## Output
 
-Write to: `{OUTPUT_DIR}/synthesis.md`
+Write the draft to `{OUTPUT_DIR}/drafts/generator-{GENERATOR_RUN_ID}.md` and report that path to the Lead. You do not call `write-generator` and you never write into `generator/` yourself: only the Lead stores the draft with `write-generator --role lead`, which appends `generator/v1.md`, `v2.md`, ... and never overwrites a previous revision.
 
 Format:
 ```markdown
@@ -87,4 +91,12 @@ Format:
 - Reference figures if they exist: `figures/[name].png`
 - Style: data-first, concrete numbers, actionable
 - Focus on what the reader should DO, not just what was found
-- **MUST write output file before finishing**
+- Tag every claim with its status (`[FACT src:...]`, `[STAKEHOLDER: ...]`, `[HYPOTHESIS]`, `[VERIFIED: ...]`); cite stored sources by sha256 prefix from `sources/manifest.json`
+- **MUST write the draft file before finishing** (the Lead stores it via write-generator)
+
+## Protocol Rules (all workers)
+
+- **Do not launch other agents.** No sub-agents, child threads, workflows or recursive researchers. If more work is needed, say so in your output; only the Lead dispatches agents.
+- **Do not write final artifacts.** `synthesis.md`, the PDF and `final_status.json` are written only by the Lead via `finalize --role lead`.
+- **Four claim statuses, never mixed:** source fact `[FACT src:<sha256 prefix>]` (stated by a stored source in `sources/`), stakeholder statement `[STAKEHOLDER: <role>]` (said by the user or an interviewee), hypothesis `[HYPOTHESIS]` (inference or extrapolation), verified result `[VERIFIED: <check>]` (confirmed by a named reproducible check). Do not upgrade a status without new evidence.
+- **A read error or timeout is never zero.** A read error, timeout, paywall, empty response or unavailable source means "unknown", never zero, "no data", "no risks" or "no counter-evidence". Record it (`python3 {ARTIFACTS} record-unavailable --root {OUTPUT_DIR} --source-id <url> --reason "<what failed>"`) and name it in your output.

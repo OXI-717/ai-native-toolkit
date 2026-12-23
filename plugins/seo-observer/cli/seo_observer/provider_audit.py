@@ -3,14 +3,28 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import json
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from seo_observer import __version__
 from seo_observer.config import ConfigError, compute_config_hash, observer_home
-from seo_observer.ga4 import GA4Adapter, GA4Period, GA4Source, _read_token_file, google_oauth_access_token_from_file
-from seo_observer.gsc import GSCAdapter, GSCPeriod, GSCSource, SearchAnalyticsQuery, _gsc_access_token_from_fields
-from seo_observer.metrica import MetricaAdapter, MetricaSource, Period as MetricaPeriod
+from seo_observer.ga4 import (
+    GA4Adapter,
+    GA4Period,
+    GA4Source,
+    _read_token_file,
+    google_oauth_access_token_from_file,
+)
+from seo_observer.gsc import (
+    GSCAdapter,
+    GSCPeriod,
+    GSCSource,
+    SearchAnalyticsQuery,
+    _gsc_access_token_from_fields,
+)
+from seo_observer.metrica import MetricaAdapter, MetricaSource
+from seo_observer.metrica import Period as MetricaPeriod
 from seo_observer.report_rendering import write_polished_report_artifacts
 from seo_observer.webmaster import (
     BROKEN_INTERNAL_LINKS_LIMIT_MAX,
@@ -18,7 +32,6 @@ from seo_observer.webmaster import (
     WebmasterPeriod,
     WebmasterSource,
 )
-
 
 SUPPORTED_SOURCES = frozenset({"google_search_console", "yandex_webmaster", "yandex_metrica", "ga4"})
 GSC_AUDIT_DIMENSIONS = {
@@ -242,7 +255,7 @@ def collect_provider_audit_sources(
                 result = _collect_ga4_source(config, item, start, end, env, transport_factory)
             else:
                 result = {"quality": "unsupported", "required": bool(item["required"]), "message": _unsupported_message(source_name)}
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - report partial coverage when one provider call fails
             result = {
                 "quality": "partial",
                 "property_id": str(item["property_id"]),
@@ -366,13 +379,13 @@ def parse_yandex_popular_queries_with_stats(rows: list[Any]) -> dict[str, Any]:
 def render_provider_audit_markdown(extract: dict[str, Any]) -> str:
     lines: list[str] = []
     project = str(extract.get("project") or "unknown")
-    period = extract.get("period") if isinstance(extract.get("period"), dict) else {}
+    period = extract["period"] if isinstance(extract.get("period"), dict) else {}
     lines.append(f"# Provider audit: {project}")
     lines.append("")
     lines.append(f"Period: {period.get('start', '?')} - {period.get('end', '?')}")
     lines.append("")
     lines.append("## Source quality")
-    sources = extract.get("sources") if isinstance(extract.get("sources"), dict) else {}
+    sources = extract["sources"] if isinstance(extract.get("sources"), dict) else {}
     for source_name, source in sources.items():
         if not isinstance(source, dict):
             continue
@@ -484,7 +497,7 @@ def write_provider_audit_artifacts(root: Path, extract: dict[str, Any], report_t
 
 
 def _provider_audit_subtitle(extract: dict[str, Any]) -> str:
-    period = extract.get("period") if isinstance(extract.get("period"), dict) else {}
+    period = extract["period"] if isinstance(extract.get("period"), dict) else {}
     start = period.get("start") or "?"
     end = period.get("end") or "?"
     timezone = period.get("timezone") or "project local timezone"
@@ -565,7 +578,7 @@ def _collect_webmaster_source(
     errors: list[dict[str, str]] = []
     try:
         diagnostics = parse_yandex_diagnostics(adapter._fetch(adapter._request("diagnostics", params={})))
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - report partial coverage when one provider call fails
         quality = "partial"
         errors.append({"scope": "diagnostics", **_safe_error(exc)})
     try:
@@ -581,20 +594,20 @@ def _collect_webmaster_source(
                     "message": f"{popular_stats['invalid_count']} popular query row(s) failed normalization validation.",
                 }
             )
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - report partial coverage when one provider call fails
         quality = "partial"
         errors.append({"scope": "popular_queries", **_safe_error(exc)})
     try:
         sitemap_result = adapter.fetch_sitemaps(effective_at=end)
         sitemaps = [_webmaster_sitemap_row(row) for row in sitemap_result.get("observations") or [] if isinstance(row, dict)]
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - report partial coverage when one provider call fails
         quality = "partial"
         errors.append({"scope": "sitemaps", **_safe_error(exc)})
     try:
         limit = max(1, min(int(adapter.source.limit), BROKEN_INTERNAL_LINKS_LIMIT_MAX))
         page = adapter._fetch(adapter._request("links/internal/broken/samples", params={"offset": 0, "limit": limit}))
         broken_links = parse_broken_internal_links(page)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - report partial coverage when one provider call fails
         quality = "partial"
         errors.append({"scope": "broken_internal_links", **_safe_error(exc)})
     result: dict[str, Any] = {
@@ -713,7 +726,7 @@ def _render_gsc(lines: list[str], source: Any) -> None:
     lines.append("Note: Search Analytics returns top rows, not the full universe of all queries and URLs.")
     for block in _source_property_blocks(source):
         _render_property_heading(lines, block)
-        search = block.get("search_analytics") if isinstance(block.get("search_analytics"), dict) else {}
+        search = block["search_analytics"] if isinstance(block.get("search_analytics"), dict) else {}
         totals = _rows_for(search, "totals")
         if totals:
             row = totals[0]
@@ -731,7 +744,7 @@ def _render_ga4(lines: list[str], source: Any) -> None:
     lines.append("Note: GA4 shows analytics traffic, not search impressions/ranks; the SEO slice is filtered by Organic Search.")
     for block in _source_property_blocks(source):
         _render_property_heading(lines, block)
-        reports = block.get("reports") if isinstance(block.get("reports"), dict) else {}
+        reports = block["reports"] if isinstance(block.get("reports"), dict) else {}
         _table(
             lines,
             "Organic traffic totals",
@@ -768,8 +781,8 @@ def _render_webmaster(lines: list[str], source: Any) -> None:
     lines.append("## Yandex Webmaster")
     for block in _source_property_blocks(source):
         _render_property_heading(lines, block)
-        diagnostics = block.get("diagnostics") if isinstance(block.get("diagnostics"), dict) else {}
-        present = diagnostics.get("present") if isinstance(diagnostics.get("present"), list) else []
+        diagnostics = block["diagnostics"] if isinstance(block.get("diagnostics"), dict) else {}
+        present = diagnostics["present"] if isinstance(diagnostics.get("present"), list) else []
         lines.append(f"- PRESENT diagnostics: {len(present)}")
         if present:
             lines.append("")
@@ -821,12 +834,12 @@ def _table(lines: list[str], title: str, columns: list[str], rows: list[Any], *,
 
 def _rows_for(search: dict[str, Any], section: str) -> list[Any]:
     block = search.get(section) if isinstance(search, dict) else None
-    return block.get("rows") if isinstance(block, dict) and isinstance(block.get("rows"), list) else []
+    return block["rows"] if isinstance(block, dict) and isinstance(block.get("rows"), list) else []
 
 
 def _report_rows(reports: dict[str, Any], section: str) -> list[Any]:
     block = reports.get(section) if isinstance(reports, dict) else None
-    return block.get("rows") if isinstance(block, dict) and isinstance(block.get("rows"), list) else []
+    return block["rows"] if isinstance(block, dict) and isinstance(block.get("rows"), list) else []
 
 
 def _gsc_audit_row(row: dict[str, Any], dimensions: tuple[str, ...]) -> dict[str, Any]:
@@ -1037,7 +1050,7 @@ def _md_cell(value: Any) -> str:
 
 
 def _utc_now() -> str:
-    return dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+    return dt.datetime.now(dt.UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
 def _sha256_text(text: str) -> str:

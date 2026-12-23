@@ -3,7 +3,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Protocol
 
-
 DEFAULT_LIMIT = 500
 BROKEN_INTERNAL_LINKS_LIMIT_MAX = 100
 SEARCH_URL_EVENT_SAMPLES_LIMIT_MAX = 100
@@ -470,7 +469,7 @@ def doctor_webmaster_source(
         errors.append("credential token is not present")
     return {
         "ok": config_shape and bindings_valid and token_present,
-        "live_checked": bool(live and False),
+        "live_checked": False,
         "checks": {
             "config_shape": config_shape,
             "bindings_valid": bindings_valid,

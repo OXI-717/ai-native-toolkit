@@ -271,6 +271,13 @@ Required local validation covers:
   `sessionMedium` × `landingPagePlusQueryString`, attribution model
   `ga4_session_all_channels`); noise-referrer exclusion and engagedSessions are
   Plan 2 export behavior, not collection filters.
+- `[sources.mixpanel]` accepts an optional IANA `timezone` (default: the project
+  timezone) that defines the day an event belongs to. For projects
+  created since 2023 the raw export cuts days in UTC (older projects: in the
+  Mixpanel project timezone), so collect requests the UTC dates covering the
+  local days, drops the neighbouring-day tail (`rows_outside_window`) and
+  repeated rows (`rows_duplicate`); neither makes coverage partial, malformed
+  rows do. A period ending after today in `timezone` is rejected.
 - `[channels]` is optional and tunes channel classification shared by sources.
   All lists default to empty. `brand_terms` lists brand name variants; GSC
   uses them to fetch a brand-only aggregate segment so `non-brand = total -

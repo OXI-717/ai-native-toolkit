@@ -1119,6 +1119,37 @@
         "surface": {
           "type": "string"
         },
+        "surfaces": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "surface_states": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "state",
+              "expected_prompts",
+              "executed_prompts"
+            ],
+            "properties": {
+              "state": {
+                "type": "string"
+              },
+              "expected_prompts": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "executed_prompts": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          }
+        },
         "model": {
           "type": "string"
         },

@@ -4,7 +4,6 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Any
 
-
 COMPARISON_KINDS = {"wow", "mom", "yoy", "matched_period"}
 READY_STATE = "ready"
 
@@ -264,9 +263,9 @@ def _outcome_id_at(snapshot: dict[str, Any], index: int) -> str | None:
 def _period_dates(snapshot: dict[str, Any], *, metric_path: str) -> tuple[date, date]:
     evidence_group = _evidence_group(metric_path)
     rows = _all_evidence_rows(snapshot, evidence_group)
-    starts = [row.get("effective_start") for row in rows]
-    ends = [row.get("effective_end") for row in rows]
-    if rows and all(isinstance(value, str) for value in starts + ends):
+    starts = [row["effective_start"] for row in rows if isinstance(row.get("effective_start"), str)]
+    ends = [row["effective_end"] for row in rows if isinstance(row.get("effective_end"), str)]
+    if rows and len(starts) == len(ends) == len(rows):
         return date.fromisoformat(min(starts)), date.fromisoformat(max(ends))
     period = snapshot["period"]
     if not isinstance(period, dict):

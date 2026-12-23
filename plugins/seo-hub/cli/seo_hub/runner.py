@@ -1,18 +1,17 @@
 from __future__ import annotations
 
-from typing import Any
-from datetime import datetime, timedelta, timezone
 from dataclasses import replace
-from http.cookies import SimpleCookie, CookieError
+from datetime import UTC, datetime, timedelta
+from http.cookies import CookieError, SimpleCookie
+from typing import Any
 
 from seo_hub.adapters.observer import ObserverAdapter
 from seo_hub.errors import SeoHubError
+from seo_hub.modes import mode_plan
 from seo_hub.registry import Project, Registry
 from seo_hub.run_models import RunManifest, aggregate_run_state, new_run_id, utc_now
-from seo_hub.store import RunStore, StoreError
-from seo_hub.modes import mode_plan
 from seo_hub.secrets import load_secret_env, redact_json
-
+from seo_hub.store import RunStore, StoreError
 
 PROVIDER_ENV_NAMES = frozenset({
     "ELMO_SESSION_COOKIE", "ELMO_API_KEY", "OPENSEO_API_KEY",
@@ -65,7 +64,7 @@ class HubRunner:
             self.store.save_manifest(manifest)
             output_dir = self.store.run_dir(project.id, manifest.run_id) / "observer"
             output_dir.mkdir(parents=True, exist_ok=True)
-            end = datetime.now(timezone.utc).date()
+            end = datetime.now(UTC).date()
             start = end - timedelta(days=30)
             if plan.import_elmo:
                 credentials = {}
@@ -80,14 +79,14 @@ class HubRunner:
                 else:
                     try:
                         credentials = self._provider_env(project)
-                        elmo = self.elmo or self._provider(project, "elmo", credentials)
+                        elmo = self.elmo or self._elmo(project.elmo_base_url, credentials)
                         result = await elmo.read_ai_visibility(
                             brand_id=project.elmo_brand_id,
                             window_start=start.isoformat(),
                             window_end=end.isoformat(),
                             locale="",
                         )
-                    except Exception as exc:
+                    except Exception as exc:  # noqa: BLE001 - isolate provider failures from other sources
                         from seo_hub.adapters.base import AdapterResult
 
                         result = AdapterResult(
@@ -110,7 +109,7 @@ class HubRunner:
                 else:
                     try:
                         credentials = self._provider_env(project)
-                        openseo = self.openseo or self._provider(project, "openseo", credentials)
+                        openseo = self.openseo or self._openseo(project.openseo_mcp_url, credentials)
                         evidence = await openseo.collect_project_evidence(
                             project_id=project.openseo_project_id,
                             rank_tracker_id=project.openseo_rank_tracker_id,
@@ -124,7 +123,7 @@ class HubRunner:
                             quality=evidence.get("quality", "partial"),
                             source_status=evidence,
                         )
-                    except Exception as exc:
+                    except Exception as exc:  # noqa: BLE001 - isolate provider failures from other sources
                         from seo_hub.adapters.base import AdapterResult
 
                         result = AdapterResult(
@@ -165,7 +164,7 @@ class HubRunner:
                         quality="missing",
                         error={"code": exc.code, "message": exc.message, "details": exc.details},
                     )
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001 - isolate provider failures from other sources
                     from seo_hub.adapters.base import AdapterResult
 
                     result = AdapterResult(
@@ -187,25 +186,25 @@ class HubRunner:
             allowed_root=self.registry.path.parent.parent,
         ) if secret_path else {}
 
-    def _provider(self, project: Project, name: str, env: dict[str, str]):
-        def _text(name: str) -> str:
-            return env.get(name) or ""
+    @staticmethod
+    def _elmo(base_url: str, env: dict[str, str]):
+        from seo_hub.adapters.elmo import ElmoAdapter
 
-        if name == "elmo":
-            from seo_hub.adapters.elmo import ElmoAdapter
-            return ElmoAdapter(
-                base_url=project.elmo_base_url,
-                session_cookie=_text("ELMO_SESSION_COOKIE"),
-                credential_value=_text("ELMO_API_KEY"),
-            )
+        return ElmoAdapter(
+            base_url=base_url,
+            session_cookie=env.get("ELMO_SESSION_COOKIE", ""),
+            credential_value=env.get("ELMO_API_KEY", ""),
+        )
+
+    @staticmethod
+    def _openseo(mcp_url: str, env: dict[str, str]):
         from seo_hub.adapters.openseo import OpenSEOAdapter
+
         return OpenSEOAdapter(
-            project.openseo_mcp_url,
-            None,
-            _text("OPENSEO_ACCESS_CLIENT_ID"),
-            _text("OPENSEO_ACCESS_CLIENT_SECRET"),
-            30,
-            _text("OPENSEO_API_KEY"),
+            mcp_url=mcp_url,
+            access_client_id=env.get("OPENSEO_ACCESS_CLIENT_ID", ""),
+            access_client_secret=env.get("OPENSEO_ACCESS_CLIENT_SECRET", ""),
+            api_key=env.get("OPENSEO_API_KEY", ""),
         )
 
     def _redact_result(self, result, credentials: dict[str, str]):

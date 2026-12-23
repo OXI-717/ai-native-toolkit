@@ -6,7 +6,6 @@ import re
 from dataclasses import dataclass
 from typing import Any, Protocol
 
-
 DEFAULT_WORDSTAT_ENDPOINT = "/search-api/v1/wordstat"
 DEFAULT_API_FAMILY = "search_api_wordstat"
 DEFAULT_API_VERSION = "v1"
@@ -337,7 +336,7 @@ def doctor_wordstat_source(
         errors.append("credential token is not present")
     return {
         "ok": config_shape and token_present,
-        "live_checked": bool(live and False),
+        "live_checked": False,
         "checks": {
             "config_shape": config_shape,
             "token_present": token_present,
@@ -488,6 +487,6 @@ def _logical_key(
     locale: str,
     device: str,
 ) -> str:
-    payload = "|".join([property_id, keyword_set_id, keyword_hash, keyword, region_id, locale, device])
+    payload = f"{property_id}|{keyword_set_id}|{keyword_hash}|{keyword}|{region_id}|{locale}|{device}"
     digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()
     return f"wordstat:{property_id}:{keyword_set_id}:{digest}"

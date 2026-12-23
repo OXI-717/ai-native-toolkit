@@ -1,5 +1,4 @@
 # Generated from plugins/security/skills/security-hardening/SKILL.md
 interface:
   display_name: "Security:Security Hardening"
-  short_description: "Use for server or web hardening. Triggers — SSH, firewall, fail2ban, ports, brute force, DDoS, WAF, SSL certificates,..."
-  default_prompt: "Use `security-hardening`."
+  short_description: "Use for server or web hardening. Triggers — SSH, firewall, fail2ban, ports, brute force, DDoS, WA..."

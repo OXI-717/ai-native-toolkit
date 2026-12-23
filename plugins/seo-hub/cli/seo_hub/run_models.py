@@ -5,7 +5,6 @@ import uuid
 from dataclasses import asdict, dataclass, field
 from typing import Any, Literal
 
-
 RunState = Literal["queued", "running", "succeeded", "partial", "failed", "cancelled"]
 SourceState = Literal["queued", "running", "succeeded", "failed", "cancelled", "skipped"]
 EvidenceQuality = Literal["complete", "partial", "stale", "not_comparable", "missing"]
@@ -87,7 +86,7 @@ class RunManifest:
             "sources": {name: source.to_json() for name, source in sorted(self.sources.items())},
         }
 
-    def with_state(self, state: RunState, *, updated_at: str | None = None) -> "RunManifest":
+    def with_state(self, state: RunState, *, updated_at: str | None = None) -> RunManifest:
         return RunManifest(
             run_id=self.run_id,
             project_id=self.project_id,
@@ -99,7 +98,7 @@ class RunManifest:
             schema_version=self.schema_version,
         )
 
-    def with_source(self, source: SourceStatus, *, state: RunState | None = None) -> "RunManifest":
+    def with_source(self, source: SourceStatus, *, state: RunState | None = None) -> RunManifest:
         sources = dict(self.sources)
         sources[source.name] = source
         return RunManifest(

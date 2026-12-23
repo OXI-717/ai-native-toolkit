@@ -60,6 +60,27 @@ global-first variants).
 Change them only together with the renderer: they are the readable record of
 what the report is supposed to look like.
 
+## Claim Statuses
+
+Every statement in an answer or report has exactly one of four statuses. Never
+promote one into another without new evidence:
+
+| Status | SEO meaning |
+|---|---|
+| source fact | a value in a CLI artifact, snapshot or stored source (cite path + sha256 / evidence ID) |
+| stakeholder statement | what the owner, client or team said (e.g. "the redesign shipped on date X"), stored via `source_store.py`; attribute it, it is not evidence of an effect |
+| hypothesis | an interpretation or cause not established by deterministic output: competitor observations, research-only rows, content topics, "probably because" |
+| verified result | an outcome the CLI established deterministically: a comparable `compare` delta, an `outcomes` verdict, a passed check |
+
+Research-only rows and competitor observations are always hypothesis, never a
+rank, share-of-voice or traffic fact. An action is a verified result only when
+the outcome verdict says so; otherwise it is a stakeholder statement plus a
+hypothesis about the effect.
+
+A read error, timeout, provider failure or missing source is never zero: it is
+a `missing`/`partial` state with a reason, and it blocks the claims it would
+have supported. Put such a claim among the blocked conclusions.
+
 ## Comparisons
 
 Period comparisons and action verdicts come from CLI/Python deterministic

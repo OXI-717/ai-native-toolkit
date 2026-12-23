@@ -5,15 +5,17 @@ from __future__ import annotations
 import hashlib
 import json
 from collections import defaultdict
+from datetime import UTC, datetime
 from datetime import date as Date
-from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from seo_observer import __version__
+from seo_observer.artifact_schemas import matches_artifact_schema
 from seo_observer.config import compute_config_hash
 from seo_observer.growth_locale import text as _t
 from seo_observer.serp import _visibility_score, normalized_host
+from seo_observer.serp_errors import SerpValidationError
 from seo_observer.storage import (
     CollectionRun,
     RawArtifact,
@@ -171,7 +173,7 @@ def ingest_measurement(
 ):
     Date.fromisoformat(date)
     if not keywords or set(keywords) != set(snapshots):
-        raise ValueError(
+        raise SerpValidationError(
             "SERP population and snapshot keywords must match and be non-empty"
         )
     clean = {}
@@ -181,14 +183,14 @@ def ingest_measurement(
             rank = row.get("position", row.get("rank"))
             url = row.get("url", "")
             if isinstance(rank, bool) or not isinstance(rank, int) or rank < 1:
-                raise ValueError("Invalid SERP rank")
+                raise SerpValidationError("Invalid SERP rank")
             if rank > 10:
                 continue
             if (
                 urlsplit(url).scheme not in ("http", "https")
                 or not urlsplit(url).hostname
             ):
-                raise ValueError("Invalid SERP URL")
+                raise SerpValidationError("Invalid SERP URL")
             dedup[(rank, url)] = {
                 "position": rank,
                 "url": url,
@@ -232,7 +234,7 @@ def ingest_measurement(
         (measurement_id,),
     ):
         return measurement_id
-    stamp = datetime.now(timezone.utc).isoformat()
+    stamp = datetime.now(UTC).isoformat()
     comparable = "insufficient_history" if historical else "comparable"
     artifact_data = json.dumps(payload, ensure_ascii=False, sort_keys=True).encode()
     relative = f"raw/{tenant}/serp/{measurement_id}.json"
@@ -348,38 +350,38 @@ def ingest_measurement(
         fact_ids = defaultdict(list)
         for q, rows in clean.items():
             for row in rows:
-                fact = dict(
-                    project_id=tenant,
-                    source=source,
-                    effective_at=date + "T00:00:00",
-                    source_timezone=config.project.timezone,
-                    observed_at=stamp,
-                    reporting_period_id=measurement_id,
-                    request_id=request_id,
-                    artifact_id=artifact_id,
-                    logical_observation_key=_hash(
+                fact = {
+                    "project_id": tenant,
+                    "source": source,
+                    "effective_at": date + "T00:00:00",
+                    "source_timezone": config.project.timezone,
+                    "observed_at": stamp,
+                    "reporting_period_id": measurement_id,
+                    "request_id": request_id,
+                    "artifact_id": artifact_id,
+                    "logical_observation_key": _hash(
                         [date, market, region, device, q, row]
                     ),
-                    collection_attempt_key=measurement_id,
-                    protocol_slot=_hash([market, region, device, q]),
-                    keyword_set_id=keywords[q]["keyword_set"],
-                    keyword_id=q,
-                    region=region,
-                    device=device,
-                    search_engine=engine,
-                    rank=row["position"],
-                    result_url=row["url"],
-                    url_known=int(row.get("url_known", True)),
-                    normalized_domain=row["domain"],
-                    belongs_to_project=int(
+                    "collection_attempt_key": measurement_id,
+                    "protocol_slot": _hash([market, region, device, q]),
+                    "keyword_set_id": keywords[q]["keyword_set"],
+                    "keyword_id": q,
+                    "region": region,
+                    "device": device,
+                    "search_engine": engine,
+                    "rank": row["position"],
+                    "result_url": row["url"],
+                    "url_known": int(row.get("url_known", True)),
+                    "normalized_domain": row["domain"],
+                    "belongs_to_project": int(
                         _domain_match(row["domain"], catalog[0]["patterns"])
                     ),
-                    dataset_coverage="unknown" if historical else "complete",
-                    freshness="final",
-                    comparability=comparable,
-                    fact_schema_version=1,
-                    normalizer_version="growth-serp-v1",
-                )
+                    "dataset_coverage": "unknown" if historical else "complete",
+                    "freshness": "final",
+                    "comparability": comparable,
+                    "fact_schema_version": 1,
+                    "normalizer_version": "growth-serp-v1",
+                }
                 cur = con.execute(
                     f"INSERT INTO serp_results({','.join(fact)}) VALUES({','.join('?' for _ in fact)})",
                     tuple(fact.values()),
@@ -460,12 +462,18 @@ def import_history(storage, config, paths):
         if manifest_path.exists():
             manifest = json.loads(manifest_path.read_text())
             if manifest.get("project") != config.project.namespace:
-                raise ValueError("Historical artifact belongs to another project")
+                raise SerpValidationError(
+                    "Historical artifact belongs to another project"
+                )
         data = json.loads(path.read_text())
-        if data.get("schema") != "seo-observer.serp_extract.v1" or not isinstance(
-            data.get("serp_rows"), list
+        if (
+            not isinstance(data, dict)
+            or not matches_artifact_schema(
+                data.get("schema"), "seo-observer.serp_extract.v1"
+            )
+            or not isinstance(data.get("serp_rows"), list)
         ):
-            raise ValueError("Unsupported historical SERP artifact")
+            raise SerpValidationError("Unsupported historical SERP artifact")
         for row in data["serp_rows"]:
             if row.get("quality") not in ("live", "artifact"):
                 continue
@@ -558,7 +566,7 @@ def rebuild_measurements(storage, config):
                 or group["owned_positions"].get(q)
                 != m.get("owned_positions", {}).get(q)
             ):
-                raise ValueError("Conflicting legacy SERP populations")
+                raise SerpValidationError("Conflicting legacy SERP populations")
             group["keywords"][q] = meta
             group["snapshots"][q] = m["snapshots"][q]
             if q in m.get("owned_positions", {}):
@@ -606,7 +614,7 @@ def rebuild_measurements(storage, config):
                 config.project.namespace,
                 "local",
                 "measurements_rebuilt",
-                datetime.now(timezone.utc).isoformat(),
+                datetime.now(UTC).isoformat(),
                 json.dumps({"measurements": len(ids), "retired": len(retired)}),
             ),
         )

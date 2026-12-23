@@ -26,20 +26,20 @@ def import_openseo_evidence(
     window = _window(envelope.get("window"))
     keywords = _keywords(envelope.get("saved_keywords"))
     basket_hash = keyword_basket_hash(keywords)
-    rank_tracker = envelope.get("rank_tracker") if isinstance(envelope.get("rank_tracker"), dict) else {}
+    rank_tracker = envelope["rank_tracker"] if isinstance(envelope.get("rank_tracker"), dict) else {}
     rank_evidence, errors = _rank_evidence(rank_tracker)
     keyword_evidence = _keyword_evidence(envelope.get("saved_keywords"))
     text_fallback = _text_fallback(rank_tracker)
     has_previous_basket = previous_keyword_basket_hash is not None
     comparability = _comparability(basket_hash, previous_keyword_basket_hash, has_previous_basket)
     quality = _quality(envelope, rank_evidence, keyword_evidence, errors, text_fallback, comparability)
-    mcp_meta = envelope.get("mcp") if isinstance(envelope.get("mcp"), dict) else {}
+    mcp_meta = envelope["mcp"] if isinstance(envelope.get("mcp"), dict) else {}
 
     imported: dict[str, Any] = {
         "schema_version": 1,
         "source": "openseo_mcp",
         "project_id": project_id,
-        "provider_project": dict(envelope.get("project")) if isinstance(envelope.get("project"), dict) else {},
+        "provider_project": dict(envelope["project"]) if isinstance(envelope.get("project"), dict) else {},
         "mcp": {
             "server_version": mcp_meta.get("server_version"),
             "commit": mcp_meta.get("commit"),
@@ -149,8 +149,7 @@ def _rank_evidence(rank_tracker: dict[str, Any]) -> tuple[list[dict[str, Any]], 
     for index, row in enumerate(rows):
         keyword = str(row.get("keyword") or "").strip() if isinstance(row, dict) else ""
         position = row.get("position") if isinstance(row, dict) else None
-        valid_position = isinstance(position, int) and not isinstance(position, bool) and position > 0
-        if not isinstance(row, dict) or not keyword or not valid_position:
+        if not isinstance(row, dict) or not keyword or type(position) is not int or position <= 0:
             errors.append({"code": "OPENSEO_MALFORMED_RANK_ROW", "index": index})
             continue
         observations.append(

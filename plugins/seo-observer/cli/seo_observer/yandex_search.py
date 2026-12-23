@@ -28,6 +28,8 @@ from xml.etree.ElementTree import Element, ParseError
 from defusedxml.common import DefusedXmlException
 from defusedxml.ElementTree import fromstring as _xml_fromstring
 
+from seo_observer.serp import NEURO_BLOCK_FEATURE_MARKERS
+
 DEFAULT_BASE_URL = "https://searchapi.api.cloud.yandex.net"
 YANDEX_SEARCH_ENDPOINT = "/v2/web/search"
 DEFAULT_TIMEOUT_SECONDS = 40
@@ -100,21 +102,52 @@ def parse_yandex_response(raw: dict[str, Any]) -> dict[str, Any]:
         raise ValueError(f"Yandex Search API returned invalid XML: {exc}") from exc
 
     results: list[dict[str, Any]] = []
-    for position, doc in enumerate(root.iterfind(".//doc"), start=1):
-        results.append(
-            {
-                "position": position,
-                "url": (doc.findtext("url") or "").strip(),
-                "domain": (doc.findtext("domain") or "").strip(),
-                "title": _flatten(doc.find("title")),
-                "snippet": _flatten(doc.find("passages")),
-            }
-        )
-    return {
+    for position, (doc, neuro_markers) in enumerate(_response_docs(root), start=1):
+        row = {
+            "position": position,
+            "url": (doc.findtext("url") or "").strip(),
+            "domain": (doc.findtext("domain") or "").strip(),
+            "title": _flatten(doc.find("title")),
+            "snippet": _flatten(doc.find("passages")),
+        }
+        # Neuro-marked docs are carried with their marker, not relabeled as
+        # plain organic: the audit normalizer runs the shared neuro-block
+        # detector on these labels (see `serp.neuro_block_state`).
+        if neuro_markers:
+            row["features"] = neuro_markers
+        results.append(row)
+    page = {
         "request_id": (root.findtext(".//reqid") or "").strip(),
         "total_found": _found_count(root),
         "results": results,
     }
+    # The API's JSON-level neuro-block exposure is unconfirmed.
+    # An explicit field is passed through when present and never synthesized
+    # when absent, so an unexposed block stays "not measured", not "absent".
+    if isinstance(raw.get("neuro_block"), dict):
+        page["neuro_block"] = raw["neuro_block"]
+    return page
+
+
+def _response_docs(root: Element) -> list[tuple[Element, list[str]]]:
+    """All response docs, each paired with the neuro markers of its group.
+
+    A group counts as neuro-marked when any of its attribute values matches a
+    neuro feature marker; docs of unmarked groups carry no feature labels at
+    all (absent labels mean "not exposed", matching `serp.py` semantics)."""
+    groups = list(root.iterfind(".//group"))
+    if groups:
+        return [
+            (doc, _neuro_markers(group))
+            for group in groups
+            for doc in group.iterfind(".//doc")
+        ]
+    return [(doc, []) for doc in root.iterfind(".//doc")]
+
+
+def _neuro_markers(group: Element) -> list[str]:
+    values = {str(value).casefold().strip() for value in group.attrib.values()}
+    return sorted(values & set(NEURO_BLOCK_FEATURE_MARKERS))
 
 
 class YandexSearchTransport:
@@ -211,7 +244,7 @@ class YandexSerpProviderAdapter:
                 json=payload,
                 headers={"Authorization": f"{_REQUIRED_AUTH_SCHEME} {self._token}"},
             )
-        except Exception as exc:  # transport/network/parsing — degrade to a status, not a traceback
+        except Exception as exc:  # noqa: BLE001 - transport/network/parsing — degrade to a status, not a traceback
             return {
                 "rows": [],
                 "quality": "unsupported",
@@ -226,7 +259,7 @@ class YandexSerpProviderAdapter:
                 ],
             }
         request_id = page.get("request_id") or ""
-        return {
+        result = {
             "rows": [
                 {
                     "rank_absolute": item["position"],
@@ -234,7 +267,11 @@ class YandexSerpProviderAdapter:
                     "url": item["url"],
                     "title": item["title"],
                     "description": item["snippet"],
-                    "serp_features": ["organic"],
+                    # Feature labels from the parsed page are carried through
+                    # instead of being overwritten, so neuro-block markers
+                    # reach the audit normalizer; ordinary docs without labels
+                    # keep the previous `organic` marker.
+                    "serp_features": list(item.get("features") or ["organic"]),
                     "quality": "live",
                 }
                 for item in page.get("results") or []
@@ -245,3 +282,6 @@ class YandexSerpProviderAdapter:
             "errors": [],
             "total_found": page.get("total_found"),
         }
+        if isinstance(page.get("neuro_block"), dict):
+            result["neuro_block"] = page["neuro_block"]
+        return result

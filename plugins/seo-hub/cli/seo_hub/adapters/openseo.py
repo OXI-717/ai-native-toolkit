@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any, Protocol
 
+from seo_hub.adapters.mcp_transport import (
+    HTTPMCPClient,
+    is_loopback_url,
+    validate_service_url,
+)
 from seo_hub.errors import SeoHubError
-from seo_hub.adapters.mcp_transport import HTTPMCPClient, is_loopback_url, validate_service_url
-
 
 OPENSEO_PINNED_COMMIT = "ac9ee482d2b4cd8f472065d6f9b57db35cec560e"
 OPENSEO_MCP_VERSION = "0.0.12"
@@ -85,6 +88,8 @@ class OpenSEOAdapter:
                 raise OpenSEOAdapterError("Duplicate tool argument")
             normalized[name_key] = value
         # Omit unset optional arguments so OpenSEO MCP applies its documented defaults.
+        if self.client is None:
+            raise OpenSEOAdapterError("OpenSEO MCP client unavailable")
         payload = await self.client.call_tool(
             name,
             normalized,
@@ -252,12 +257,12 @@ def _rank_availability(payload: dict[str, Any], max_age: float) -> dict[str, Any
     parsed = None
     if isinstance(checked, str):
         try:
-            parsed = datetime.fromisoformat(checked.replace("Z", "+00:00"))
+            parsed = datetime.fromisoformat(checked)
             if parsed.tzinfo is None:
                 parsed = None
         except ValueError:
             pass
-    age = (datetime.now(timezone.utc) - parsed).total_seconds() if parsed else None
+    age = (datetime.now(UTC) - parsed).total_seconds() if parsed else None
     if not run:
         state = "not_configured" if payload.get("configs") == [] else "no_run"
     elif status != "completed":
@@ -413,5 +418,5 @@ def _verify_native_contract(name, body, arguments, server_info):
 
 
 def _collection_window() -> dict[str, str]:
-    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    today = datetime.now(UTC).strftime("%Y-%m-%d")
     return {"start": today, "end": today, "timezone": "UTC"}

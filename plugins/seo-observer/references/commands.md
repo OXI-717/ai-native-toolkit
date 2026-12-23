@@ -375,3 +375,15 @@ deterministic calculations.
 - `scripts/marketing-report.py` — clusters and gap analysis for marketing.
   See `references/marketing-report.md`.
 - RU/EN search-market contours and competitor binding — `references/markets.md`.
+
+## Visitor behavior
+
+`seo-observer behavior --config /path/project.toml --date1 YYYY-MM-DD --date2 YYYY-MM-DD --output-dir /path/report [--goal-id ID] --json`
+
+Read [behavior.md](behavior.md) for privacy, common-counter, sampling and outcome semantics. Live read-only calls; no DB or settings changes.
+
+### Offline engagement and server account evidence
+
+`seo-observer activation-report --behavior behavior.json --accounts server-registrations.json --output-dir activation --json`
+
+See `behavior.md` for the input contract, population boundaries and privacy. Uses only existing artifacts; does not repeat collection or enable outcome sources. Exact business/goal counts stay in private JSON; Markdown withholds them. `quality=partial` remains visible even when rendering succeeds.

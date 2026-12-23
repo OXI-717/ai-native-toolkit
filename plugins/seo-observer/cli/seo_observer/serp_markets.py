@@ -1,4 +1,5 @@
 """Resolve stored SERP populations to configured markets without merging contours."""
+from seo_observer.serp_errors import SerpValidationError
 
 
 def language_key(value):
@@ -9,7 +10,7 @@ def competitor_scopes(config, market_id):
     market = next((m for m in config.markets if m.id == market_id), None)
     if market is None:
         if config.markets:
-            raise ValueError(
+            raise SerpValidationError(
                 "SERP market must be resolved before selecting competitors"
             )
         return None  # Legacy project without market declarations.
@@ -54,7 +55,7 @@ def resolve_market(
     if provider:
         candidates = provider
     if len(candidates) != 1:
-        raise ValueError(
+        raise SerpValidationError(
             "Historical SERP market is ambiguous; provide keyword-set market lineage"
         )
     return candidates[0].id

@@ -3,16 +3,17 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-from datetime import date, datetime, timedelta
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any, Awaitable, Callable
+from datetime import date, datetime, timedelta
+from typing import Any
 
 from seo_hub.adapters.base import AdapterResult
-from seo_hub.errors import SeoHubError
 from seo_hub.adapters.mcp_transport import NoRedirect, validate_service_url
+from seo_hub.errors import SeoHubError
 
 
 class ElmoAdapterError(SeoHubError, ValueError):
@@ -177,6 +178,7 @@ class ElmoAdapter:
         else:
             headers["Authorization"] = f"Bearer {self.credential_value}"
         last_error: str | None = None
+        attempt = 0
         for attempt in range(1, self.max_attempts + 1):
             try:
                 response = await self.transport(url, headers=headers, timeout_seconds=self.timeout_seconds)
@@ -426,19 +428,24 @@ def _seroval_decode(node: dict[str, Any]) -> Any:
             return {0: None, 1: None, 2: True, 3: False}[item["s"]]
         if kind == 5:
             return item.get("s")
-        if kind == 4 and item.get("i") in refs:
-            return refs[item["i"]]
+        identity = item.get("i")
+        if identity is not None and type(identity) is not int:
+            raise ElmoAdapterError("Invalid Elmo reference ID")
+        if kind == 4 and identity is not None and identity in refs:
+            return refs[identity]
         if kind in (10, 11):
             props = item.get("p", {})
             keys, values = props.get("k", []), props.get("v", [])
             if not isinstance(keys, list) or not isinstance(values, list) or len(keys) != len(values):
                 raise ElmoAdapterError("Invalid Elmo object")
             result = {key: decode(value, depth + 1) for key, value in zip(keys, values) if isinstance(key, str)}
-            refs[item.get("i")] = result
+            if identity is not None:
+                refs[identity] = result
             return result
         if kind == 9:
             result = [decode(x, depth + 1) for x in item.get("a", [])]
-            refs[item.get("i")] = result
+            if identity is not None:
+                refs[identity] = result
             return result
         raise ElmoAdapterError("Unsupported Elmo response serialization or server error")
 
