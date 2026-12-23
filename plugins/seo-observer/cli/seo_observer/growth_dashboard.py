@@ -18,10 +18,10 @@ from zoneinfo import ZoneInfo
 
 from seo_observer import growth_render as legacy
 from seo_observer.config import PanelConfig
-from seo_observer.money import CURRENCY_EXPONENTS, currency_symbol, format_minor
-from seo_observer.keyword_clusters import clean_cluster
+from seo_observer.growth import _SEARCH_LAG_GAP_DAYS, _fully_covered, _kpi_source_sets
 from seo_observer.growth_locale import text as _t
-from seo_observer.growth import _fully_covered, _kpi_source_sets, _SEARCH_LAG_GAP_DAYS
+from seo_observer.keyword_clusters import clean_cluster
+from seo_observer.money import CURRENCY_EXPONENTS, currency_symbol, format_minor
 
 esc = legacy._esc
 ASSETS = Path(__file__).with_name("assets")
@@ -133,7 +133,7 @@ def date_range(window: dict) -> str:
 
 
 def moscow_stamp(value: str) -> str:
-    stamp = datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(
+    stamp = datetime.fromisoformat(value).astimezone(
         ZoneInfo("Europe/Moscow")
     )
     return _t("updated_at").format(human_date(stamp.date().isoformat()), stamp)
@@ -284,7 +284,7 @@ def kpis(growth: dict, names: tuple[str, ...], *, compact: bool = False) -> str:
         kpi = metrics.get(name) or {}
         value = kpi.get("value")
 
-        def formatted(v, currency=None):
+        def formatted(v, currency=None, *, name=name, kpi=kpi):
             if v is None:
                 return number(None).html
             if name == "revenue_minor":
@@ -472,7 +472,7 @@ def positions(growth: dict, previous: dict, history: list[dict], clusters: dict)
         # Include previously observed queries so "not shown" has a useful filter.
         observed = {r["query"]: r for r in queries}
         universe = list(queries) + [
-            dict(query=q, position=None, impressions=None, clicks=None)
+            {"query": q, "position": None, "impressions": None, "clicks": None}
             for q in before
             if q not in observed
         ]
@@ -580,6 +580,8 @@ def positions(growth: dict, previous: dict, history: list[dict], clusters: dict)
             cells.insert(7, growth_serp.position_cell(measurements, attrs["query"], attrs["engine"]))
     body += _t("positions_note")
     body += filters(clusters, True)
+    if measurements:
+        body += _t("serp_selection_note")
     all_rows.sort(key=lambda item: -item[0])
     headers = [
         _t("query"),
@@ -633,7 +635,7 @@ def positions(growth: dict, previous: dict, history: list[dict], clusters: dict)
 
 
 def demand(growth: dict, previous: dict, clusters: dict) -> str:
-    opportunities, queries, pages, attrs = [], [], [], []
+    opportunities, queries, pages = [], [], []
     for source, block in sorted((growth.get("search") or {}).items()):
         before = {
             r["query"]: r
@@ -978,7 +980,7 @@ def freshness_state(growth: dict, name: str, generated_at: str) -> tuple[bool, s
     covered = source.get("days_covered") or 0
     age = (
         (
-            datetime.fromisoformat(generated_at.replace("Z", "+00:00")).date()
+            datetime.fromisoformat(generated_at).date()
             - date.fromisoformat(through)
         ).days
         if through
@@ -1132,7 +1134,8 @@ def render_dashboard_pages(
                     short_date,
                 )
             )
-        freshness = '<div class="chips">' + "".join(chips) + "</div>"
+        from seo_observer.growth_serp import latest_measurement_chip
+        freshness = '<div class="chips">' + "".join(chips) + latest_measurement_chip(measurements) + "</div>"
         for filename, page_name in pages:
             nav = (
                 _t("nav")

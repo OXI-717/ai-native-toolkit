@@ -7,7 +7,11 @@ import hashlib
 import json
 from zoneinfo import ZoneInfo
 
-from seo_observer.ai_visibility_import import import_elmo_ai_visibility
+from seo_observer.ai_visibility_import import (
+    AI_VISIBILITY_PROVIDERS,
+    import_elmo_ai_visibility,
+    normalize_surface,
+)
 
 TABLE_SQL = """
 CREATE TABLE IF NOT EXISTS ai_visibility_imports (
@@ -40,8 +44,14 @@ def digest(value):
 def ingest_ai_visibility(
     storage, envelope, *, project_id, property_id, reporting_period_id, observed_at
 ):
-    if not isinstance(envelope, dict) or envelope.get("provider") != "elmo":
-        raise ValueError("Expected an Elmo envelope")
+    if (
+        not isinstance(envelope, dict)
+        or envelope.get("provider") not in AI_VISIBILITY_PROVIDERS
+    ):
+        raise ValueError(
+            "Expected an Elmo or manual envelope, got provider: "
+            f"{envelope.get('provider') if isinstance(envelope, dict) else type(envelope).__name__}"
+        )
     if (
         type(envelope.get("schema_version")) is not int
         or envelope["schema_version"] != 1
@@ -57,10 +67,10 @@ def ingest_ai_visibility(
         raise ValueError("Elmo source updated_at is required")
     if not property_id or not reporting_period_id:
         raise ValueError("Property and reporting period are required")
-    instant = dt.datetime.fromisoformat(observed_at.replace("Z", "+00:00"))
+    instant = dt.datetime.fromisoformat(observed_at)
     if instant.tzinfo is None:
         raise ValueError("observed_at must include a timezone")
-    observed_at = instant.astimezone(dt.timezone.utc).isoformat()
+    observed_at = instant.astimezone(dt.UTC).isoformat()
     project = storage.fetchone(
         "SELECT timezone FROM projects WHERE project_id = ?", (project_id,)
     )
@@ -93,10 +103,10 @@ def ingest_ai_visibility(
         expected_window={**window, "timezone": project["timezone"]},
     )
     updated = dt.datetime.fromisoformat(
-        result["freshness"]["updated_at"].replace("Z", "+00:00")
+        result["freshness"]["updated_at"]
     )
     if updated.tzinfo is None:
-        updated = updated.replace(tzinfo=dt.timezone.utc)
+        updated = updated.replace(tzinfo=dt.UTC)
     if (
         updated > instant
         or end >= instant.astimezone(ZoneInfo(window["timezone"])).date()
@@ -118,6 +128,8 @@ def ingest_ai_visibility(
             "window",
             "locale",
             "surface",
+            "surfaces",
+            "surface_states",
             "model",
             "cohorts",
             "coverage",
@@ -185,11 +197,14 @@ def attach_ai_visibility(snapshot, storage):
     )
     if receipt is None:
         return
+    # Provider labels follow the receipt (`elmo` or `manual`) so a manual
+    # import keeps its provenance instead of being relabeled as Elmo.
+    provider = str(receipt.get("provider") or "elmo")
     snapshot["ai_visibility"] = receipt
     snapshot["evidence"]["ai_visibility"] = [
         {
             "evidence_id": receipt["evidence_id"],
-            "source": "elmo",
+            "source": provider,
             "dataset_coverage": receipt["coverage"]["state"],
             "freshness": receipt["freshness"]["state"],
             "comparability": receipt["comparability"]["state"],
@@ -198,7 +213,7 @@ def attach_ai_visibility(snapshot, storage):
     ]
     snapshot["coverage"]["ai_visibility"] = {"row_count": 1}
     observation_key = receipt["evidence_id"]
-    snapshot["manifest"]["source_coverage"]["elmo"] = {
+    snapshot["manifest"]["source_coverage"][provider] = {
         "current_evidence_rows": 1,
         "logical_observation_keys": [observation_key],
         "dataset_coverage": {receipt["coverage"]["state"]: 1},
@@ -206,8 +221,8 @@ def attach_ai_visibility(snapshot, storage):
     }
     snapshot["manifest"]["logical_evidence_descriptors"].append(
         {
-            "descriptor_id": f"desc:elmo:{receipt['property_id']}:{observation_key}",
-            "source": "elmo",
+            "descriptor_id": f"desc:{provider}:{receipt['property_id']}:{observation_key}",
+            "source": provider,
             "property_id": receipt["property_id"],
             "logical_observation_key": observation_key,
             "request_descriptor_hash": receipt["source_sha256"],
@@ -220,6 +235,41 @@ def attach_ai_visibility(snapshot, storage):
     snapshot["manifest"]["logical_evidence_ids"].sort()
     if not snapshot["period"]["start"]:
         snapshot["period"].update(receipt["window"])
+
+
+def _receipt_surfaces(receipt):
+    """Effective covered-surface set, canonically normalized.
+
+    Old receipts predate `surfaces` and fall back to their single `surface`
+    value instead of comparing as empty. Both the legacy scalar and list
+    entries are normalized, so a vendor spelling (`ChatGPT`) recorded before
+    normalization does not read as a different protocol from `chatgpt`."""
+    surfaces = receipt.get("surfaces")
+    if isinstance(surfaces, list):
+        return {
+            normalized
+            for item in surfaces
+            if (normalized := normalize_surface(item))
+        }
+    surface = normalize_surface(receipt.get("surface"))
+    return {surface} if surface else set()
+
+
+def _covered_surfaces(receipt):
+    """Surfaces with executed (non-missing) evidence.
+
+    None when the receipt predates `surface_states`: legacy receipts are
+    compared by effective surface set only, never guessed as covered."""
+    states = receipt.get("surface_states")
+    if not isinstance(states, dict):
+        return None
+    return {
+        normalized
+        for surface, state in states.items()
+        if isinstance(state, dict)
+        and state.get("state") not in (None, "missing")
+        and (normalized := normalize_surface(surface))
+    }
 
 
 def action_state(action, window, baseline, observation, metric_path):
@@ -279,7 +329,7 @@ def action_state(action, window, baseline, observation, metric_path):
         if type(platform.get("prompts")) is not int or platform["prompts"] <= 0:
             return "missing"
         receipts.append(receipt)
-    prefix = "elmo-ai-visibility:"
+    prefix = f"{receipts[0].get('provider') or 'elmo'!s}-ai-visibility:"
     if (
         action.evidence_ref.startswith(prefix)
         and action.evidence_ref != prefix + receipts[0]["prompt_set_hash"]
@@ -291,7 +341,6 @@ def action_state(action, window, baseline, observation, metric_path):
         "brand_id",
         "prompt_set_hash",
         "locale",
-        "surface",
         "model",
         "cohorts",
     ):
@@ -299,6 +348,21 @@ def action_state(action, window, baseline, observation, metric_path):
             field
         ):
             return "protocol_mismatch"
+    # Comparing periods whose covered surface sets differ would silently merge
+    # evidence from different AI answers; the protocols are not the same. The
+    # comparison uses the effective canonical set (legacy raw `surface` values
+    # normalize first), not the raw scalar field.
+    baseline_surfaces = _receipt_surfaces(receipts[0])
+    if not baseline_surfaces or baseline_surfaces != _receipt_surfaces(receipts[1]):
+        return "protocol_mismatch"
+    # Equal declared sets are not enough: a surface `missing` in one period and
+    # covered in the other changes the evidence population behind the same
+    # protocol, so the comparison is rejected instead of attributing the
+    # changed surface mix to the action. Legacy receipts without
+    # `surface_states` are compared by set only.
+    covered = [_covered_surfaces(receipt) for receipt in receipts]
+    if None not in covered and covered[0] != covered[1]:
+        return "protocol_mismatch"
     for key in ("expected_prompts", "executed_prompts"):
         counts = [r.get("discovery_metrics", {}).get(key) for r in receipts]
         if any(type(n) is not int or n <= 0 for n in counts) or counts[0] != counts[1]:

@@ -18,30 +18,56 @@ These plugins add the parts a coding agent does not do on its own:
   single pass skips — IDOR, mass assignment, privilege escalation, unsafe cookies —
   and report severity with file and line, not vibes.
 - **Keep context across sessions.** `ctx` puts project rules where every agent
-  reads them; `context-handoff` survives `/compact` and `/clear`; `gh-issues`
-  turns GitHub Issues into session memory.
+  reads them. `context-handoff` provides a manual way to save session context.
+  `gh-issues` turns GitHub Issues into session memory.
 - **Ask before building.** `deep-interview` clarifies a vague task into a brief
   instead of guessing, and `infocompressor` turns long documents into specs an
   agent can actually hold.
 
-## Quick Start
+## Recommended Workflow Stack
 
-### Claude Code
+Start with project context, turn the request into a brief, then review the change.
+Choose the stack for your marketplace:
+
+| Marketplace | Context | Brief | Research | Review |
+|---|---|---|---|---|
+| Claude Code (6 plugins) | `ctx`, `context-handoff` | `deep-interview` | `research-ensemble` | `team-review`, `pentest` |
+| Codex (4 plugins) | `ctx` | `deep-interview` | — | `team-review`, `pentest` |
+
+Of these two marketplaces, only Claude Code currently lists `context-handoff`
+and `research-ensemble`. `context-handoff` ships a manual command and scripts.
+Installation does not register hooks automatically. Outside BB,
+`research-ensemble` produces an unreviewed draft. Verified independent review
+requires separate BB threads for the generator and critic. In Codex, keep
+handoff notes and research sources in your project alongside the brief.
+
+Run one block in your terminal to install the core workflow. Both blocks omit
+`pentest`. If you've already added the marketplace, skip the first line.
+
+**Claude Code · 5 plugins**
 
 ```bash
-/plugin marketplace add OXI-717/ai-native-toolkit
-/plugin install ctx@ai-native-toolkit
+claude plugin marketplace add OXI-717/ai-native-toolkit
+claude plugin install ctx@ai-native-toolkit
+claude plugin install context-handoff@ai-native-toolkit
+claude plugin install deep-interview@ai-native-toolkit
+claude plugin install research-ensemble@ai-native-toolkit
+claude plugin install team-review@ai-native-toolkit
 ```
 
-### Codex
-
-With Codex CLI 0.157.0 or a compatible version:
+**Codex CLI · 3 plugins** (tested with 0.177.4)
 
 ```bash
 codex plugin marketplace add OXI-717/ai-native-toolkit
 codex plugin add ctx@ai-native-toolkit
+codex plugin add deep-interview@ai-native-toolkit
+codex plugin add team-review@ai-native-toolkit
 ```
 
+## Quick Start
+
+For a minimal setup in Claude Code or Codex, run just the first two lines of
+the corresponding block above to add the marketplace and install `ctx`.
 The Codex marketplace contains 13 plugins. Installation does not imply support
 for Claude-specific hooks, commands or status-bar features.
 
@@ -115,10 +141,10 @@ reading a skill, and completing its workflow are different checks.
 
 | Client | Checked surface | Evidence and limits |
 |--------|-----------------|---------------------|
-| Claude Code | Native marketplace; skill invocation/read | 19 marketplace packages installed; `infocompressor` registered, invoked and read in CLI 2.1.282 |
-| Codex | Native marketplace; skill read | 13 packages installed with matching source bytes; native update checked for `ctx` and `seo-observer`; `infocompressor` read in CLI 0.157.0 |
+| Claude Code | Native marketplace and skill invocation | CLI 2.1.354 · install 19 packages, compare their contents, invoke and read `infocompressor` |
+| Codex | Native marketplace and skill loading | CLI 0.177.4 · install 13 packages, compare their contents and read `infocompressor` |
 | OpenCode | Native skill discovery | `infocompressor`, `pentest`, `gh-issues`, `deep-interview`, `ctx`: exact skill paths and content checked in 1.18.31 |
-| Cursor CLI | Skill read | `infocompressor` fully read from project skills in 2026.09.26-dd393fe; IDE not checked |
+| Cursor CLI | Skill read | CLI 2026.10.22-27dcf5f · read the complete `infocompressor` skill from the project. IDE integration is outside this check. |
 | Gemini CLI | Native workspace skill install/list/uninstall | `infocompressor` checked in 0.61.0; older 0.8.1 lacks this interface |
 | GitHub Copilot CLI | Native project skill install/list | `infocompressor` native skill bytes and removal checked in 1.0.88; IDE not checked |
 | Pi | Native skill discovery through RPC | `infocompressor` path and removal checked in 0.73.1; renamed npm package installation not checked |

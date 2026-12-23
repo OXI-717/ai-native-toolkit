@@ -6,7 +6,7 @@ import os
 import stat
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar, NoReturn
 
 from seo_hub import __version__
 from seo_hub.auth import local_noauth_principal
@@ -17,21 +17,20 @@ from seo_hub.modes import allowed_modes
 from seo_hub.registry import Registry, RegistryError, load_registry
 from seo_hub.store import StoreError
 
-
 DEFAULT_CONFIG_NAMES = (Path("seo-hub.toml"), Path(".seo-hub") / "seo-hub.toml")
 
 
 class _JsonAwareArgumentParser(argparse.ArgumentParser):
-    argv: list[str] = []
+    argv: ClassVar[list[str]] = []
 
-    def error(self, message: str) -> None:
+    def error(self, message: str) -> NoReturn:
         as_json = "--json" in self.argv
         exit_code = _print_error("ARGUMENT_ERROR", message, as_json=as_json)
         raise SystemExit(exit_code)
 
 
-def _common_parser() -> argparse.ArgumentParser:
-    common = argparse.ArgumentParser(add_help=False)
+def _common_parser() -> _JsonAwareArgumentParser:
+    common = _JsonAwareArgumentParser(add_help=False)
     common.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     common.add_argument("--config", default=argparse.SUPPRESS, help="path to seo-hub.toml")
     return common
@@ -58,16 +57,16 @@ def _dump(payload: dict[str, Any], *, stream) -> None:
     print(json.dumps(payload, ensure_ascii=False, sort_keys=True), file=stream)
 
 
-def _error_payload(code: str, message: str, **details: object) -> dict[str, Any]:
+def _error_payload(code: str, message: str, details: dict[str, object]) -> dict[str, Any]:
     return {"ok": False, "error": {"code": code, "message": message, "details": details}}
 
 
-def _print_error(code: str, message: str, *, as_json: bool, exit_code: int = 2, **details: object) -> int:
+def _print_error(code: str, message: str, *, as_json: bool, details: dict[str, object] | None = None) -> int:
     if as_json:
-        _dump(_error_payload(code, message, **details), stream=sys.stderr)
+        _dump(_error_payload(code, message, details or {}), stream=sys.stderr)
     else:
         print(f"{code}: {message}", file=sys.stderr)
-    return exit_code
+    return 2
 
 
 def _registry_or_error(args: argparse.Namespace, *, as_json: bool) -> Registry | int:
@@ -77,12 +76,12 @@ def _registry_or_error(args: argparse.Namespace, *, as_json: bool) -> Registry |
             "CONFIG_NOT_FOUND",
             f"SEO Hub config not found: {config_path}",
             as_json=as_json,
-            path=str(config_path),
+            details={"path": str(config_path)},
         )
     try:
         return load_registry(config_path)
     except SeoHubError as exc:
-        return _print_error(exc.code, exc.message, as_json=as_json, **exc.details)
+        return _print_error(exc.code, exc.message, as_json=as_json, details=exc.details)
 
 
 def _check_project_file(path: Path, *, require_mode_0600: bool) -> dict[str, Any]:
@@ -186,7 +185,7 @@ def _api_client(args: argparse.Namespace) -> LocalHubClient | int:
     try:
         principal = local_noauth_principal(registry)
     except SeoHubError as exc:
-        return _print_error(exc.code, exc.message, as_json=getattr(args, "json", False), **exc.details)
+        return _print_error(exc.code, exc.message, as_json=getattr(args, "json", False), details=exc.details)
     return LocalHubClient(api=HubAPI(registry=registry), principal=principal)
 
 
@@ -197,7 +196,7 @@ def _api_command(args: argparse.Namespace, command: str) -> int:
     try:
         payload = client.request(command, **_api_kwargs(args))
     except SeoHubError as exc:
-        return _print_error(exc.code, exc.message, as_json=getattr(args, "json", False), **exc.details)
+        return _print_error(exc.code, exc.message, as_json=getattr(args, "json", False), details=exc.details)
     if getattr(args, "json", False):
         _dump(payload, stream=sys.stdout)
     else:
@@ -286,9 +285,9 @@ def main(argv: list[str] | None = None) -> int:
         args = parser.parse_args(argv)
         return int(args.handler(args))
     except RegistryError as exc:
-        return _print_error(exc.code, exc.message, as_json="--json" in resolved_argv, **exc.details)
+        return _print_error(exc.code, exc.message, as_json="--json" in resolved_argv, details=exc.details)
     except (APIError, ExportError, StoreError) as exc:
-        return _print_error(exc.code, exc.message, as_json="--json" in resolved_argv, **exc.details)
+        return _print_error(exc.code, exc.message, as_json="--json" in resolved_argv, details=exc.details)
 
 
 if __name__ == "__main__":

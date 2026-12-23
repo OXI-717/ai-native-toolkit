@@ -6,6 +6,7 @@ from datetime import date
 from pathlib import Path
 
 from seo_observer.serp_collection import budget_for, run_collection
+from seo_observer.serp_errors import SerpValidationError
 from seo_observer.serp_storage import import_history
 from seo_observer.topvisor import PostJsonHttp, TopvisorClient, TopvisorCredentials
 
@@ -65,7 +66,9 @@ def client_for(market):
     user = os.environ.get(market.fields.get("user_id_env", "TOPVISOR_USER_ID"))
     key = os.environ.get(market.credential_env)
     if not user or not key:
-        raise ValueError("TopVisor credential environment variables are missing")
+        raise SerpValidationError(
+            "TopVisor credential environment variables are missing"
+        )
     return TopvisorClient(
         PostJsonHttp(_JsonHttpTransport("https://api.topvisor.com")),
         TopvisorCredentials(user, key),
@@ -157,11 +160,11 @@ def handle(args):
                 }
             )
             if not paths:
-                raise ValueError("No historical SERP artifacts found")
+                raise SerpValidationError("No historical SERP artifacts found")
             result = import_history(storage, config, paths)
         else:
             if args.weekly and args.date:
-                raise ValueError("--weekly cannot be combined with --date")
+                raise SerpValidationError("--weekly cannot be combined with --date")
             try:
                 result = run_collection(
                     storage,
@@ -176,12 +179,26 @@ def handle(args):
         print(json.dumps(result, ensure_ascii=False))
         return 0 if result.get("ok", True) else 1
     except Exception as exc:  # noqa: BLE001 - CLI boundary redacts provider errors
-        # Never serialize provider exception messages: they can contain request details.
+        # Only explicitly marked static local validation messages are public.
+        # ValueError from transports/parsers may contain credentials or raw input.
+        message = (
+            str(exc)
+            if isinstance(exc, SerpValidationError)
+            else "Invalid SERP input; check artifact format and configuration."
+            if isinstance(exc, ValueError)
+            else "SERP operation failed; provider details are redacted."
+        )
         print(
             json.dumps(
                 {
                     "ok": False,
-                    "error": {"code": "SERP_FAILED", "type": type(exc).__name__},
+                    "error": {
+                        "code": "SERP_FAILED",
+                        "type": "ValueError"
+                        if isinstance(exc, SerpValidationError)
+                        else type(exc).__name__,
+                        "message": message,
+                    },
                 },
                 ensure_ascii=False,
             )

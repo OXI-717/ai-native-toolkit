@@ -2,4 +2,3 @@
 interface:
   display_name: "Seo Hub:Seo Hub"
   short_description: "Read-only SEO Hub CLI: registry and env-file checks, evidence routing."
-  default_prompt: "Use `seo-hub`."

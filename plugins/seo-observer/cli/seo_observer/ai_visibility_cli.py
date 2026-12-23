@@ -9,10 +9,10 @@ from pathlib import Path
 
 from seo_observer.actions import (
     ActionError,
-    load_action,
-    action_from_dict,
     action_evidence_from_snapshots,
+    action_from_dict,
     compute_action_verdict,
+    load_action,
 )
 from seo_observer.ai_visibility_storage import ingest_ai_visibility
 from seo_observer.config import ConfigError, compute_config_hash
@@ -48,15 +48,15 @@ def read_document(path):
         raise ValueError("Input artifact exceeds 20 MB")
     value = json.loads(path.read_text())
     if not isinstance(value, dict):
-        raise ValueError("Input artifact must be a JSON object")
+        raise ValueError("Input artifact must be a JSON object")  # noqa: TRY004 - preserve ValueError for invalid serialized input
     return value
 
 
 def handle(args):
     from seo_observer.cli import (
-        _selected_config_and_storage,
-        _emit_payload,
         _emit_error,
+        _emit_payload,
+        _selected_config_and_storage,
         _structured_error_payload,
     )
 
@@ -82,6 +82,11 @@ def handle(args):
                 "command": "ai-visibility import",
                 "evidence_id": receipt["evidence_id"],
                 "quality": receipt["quality"],
+                # Per-surface states travel with the command response so a
+                # declared surface marked `missing` stays visible instead of
+                # living only in snapshot JSON.
+                "surfaces": receipt.get("surfaces", []),
+                "surface_states": receipt.get("surface_states", {}),
                 "period_id": args.period_id,
             }
         elif command == "snapshot":

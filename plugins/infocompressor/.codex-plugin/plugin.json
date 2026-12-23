@@ -1,6 +1,6 @@
 {
   "name": "infocompressor",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Compress documents into dense reference specs with 40-60% reduction",
   "author": {
     "name": "OXI-717"

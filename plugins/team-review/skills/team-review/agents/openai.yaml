@@ -2,4 +2,3 @@
 interface:
   display_name: "Team Review:Team Review"
   short_description: "Teams-based code review with fix loop: Review → Fix → Build/Test → Re-Review"
-  default_prompt: "Use `team-review`."

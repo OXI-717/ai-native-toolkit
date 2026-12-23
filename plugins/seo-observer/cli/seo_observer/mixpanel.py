@@ -3,6 +3,12 @@
 Reads the /api/2.0/export stream (one JSON event per line) and aggregates
 events into (day, outcome_id, channel) buckets. ``distinct_id`` values are
 used only as in-memory unique-actor sets and never reach the output.
+
+For projects created since 2023 the export API cuts ``from_date``/``to_date``
+in UTC, whatever the project's reporting timezone is; older projects use the
+project timezone. A ``to_date`` later than today is rejected. The adapter
+therefore requests the UTC dates that cover the local days and keeps only
+events whose local day is inside the period.
 """
 
 from __future__ import annotations
@@ -16,8 +22,9 @@ import urllib.parse
 import urllib.request
 import zoneinfo
 from collections import defaultdict
+from collections.abc import Iterator
 from dataclasses import dataclass, field
-from typing import Any, Iterator, Protocol
+from typing import Any, Protocol
 
 from seo_observer.channels import event_channel
 
@@ -61,7 +68,7 @@ class MixpanelExportTransportProtocol(Protocol):
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
     """Basic-auth credentials must never be re-sent to a redirect target."""
 
-    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: D102
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
         raise MixpanelRequestError(
             "Mixpanel export endpoint must not redirect; refusing to follow the redirect target."
         )
@@ -88,7 +95,7 @@ class MixpanelExportTransport:
         self._opener = urllib.request.build_opener(_NoRedirectHandler())
 
     @classmethod
-    def for_region(cls, region: str, username: str, secret: str) -> "MixpanelExportTransport":
+    def for_region(cls, region: str, username: str, secret: str) -> MixpanelExportTransport:
         base_url = REGION_EXPORT_URLS.get(region)
         if base_url is None:
             raise MixpanelRequestError(
@@ -98,7 +105,7 @@ class MixpanelExportTransport:
 
     def iter_lines(self, params: dict[str, str]) -> Iterator[str]:
         query = urllib.parse.urlencode(params)
-        credentials = base64.b64encode(f"{self.username}:{self.secret}".encode("utf-8")).decode("ascii")
+        credentials = base64.b64encode(f"{self.username}:{self.secret}".encode()).decode("ascii")
         request = urllib.request.Request(
             f"{self.base_url}?{query}",
             headers={
@@ -120,16 +127,20 @@ class MixpanelAdapter:
     def fetch_daily_event_counts(self, start: str, end: str) -> dict[str, Any]:
         period_start, period_end = _validate_period(start, end)
         tz = zoneinfo.ZoneInfo(self.source.timezone)
+        from_date, to_date = _export_window(period_start, period_end, tz)
         params = {
             "project_id": self.source.project_id,
-            "from_date": start,
-            "to_date": end,
+            "from_date": from_date,
+            "to_date": to_date,
             "event": json.dumps(list(self.source.events)),
         }
         counts: dict[tuple[str, str, str], int] = defaultdict(int)
         actors: dict[tuple[str, str, str], set[str]] = defaultdict(set)
         rows_received = 0
         rows_invalid = 0
+        rows_outside_window = 0
+        rows_duplicate = 0
+        seen: set[tuple[str, str, str, str]] = set()
         stream_error: str | None = None
         try:
             for raw_line in self.transport.iter_lines(params):
@@ -141,10 +152,21 @@ class MixpanelAdapter:
                 if parsed is None:
                     rows_invalid += 1
                     continue
-                day, outcome_id, props = parsed
+                day, event, props = parsed
+                outcome_id = self.source.events[event]
                 if not period_start <= day <= period_end:
+                    # Expected tail of a neighbouring local day, not a defect.
+                    rows_outside_window += 1
+                    continue
+                if not _has_valid_attribution(props):
                     rows_invalid += 1
                     continue
+                identity = _event_identity(event, props)
+                if identity is not None:
+                    if identity in seen:
+                        rows_duplicate += 1
+                        continue
+                    seen.add(identity)
                 channel = event_channel(
                     props.get("utm_source"),
                     props.get("utm_medium"),
@@ -162,7 +184,7 @@ class MixpanelAdapter:
             stream_error = type(exc).__name__
         coverage = "partial" if rows_invalid or stream_error else "complete"
         freshness_cutoff = (
-            datetime.datetime.now(tz).date() - datetime.timedelta(days=1)
+            _utc_now().astimezone(tz).date() - datetime.timedelta(days=1)
         ).isoformat()
         observations = [
             {
@@ -198,6 +220,8 @@ class MixpanelAdapter:
                 "dataset_coverage": coverage,
                 "rows_received": rows_received,
                 "rows_invalid": rows_invalid,
+                "rows_outside_window": rows_outside_window,
+                "rows_duplicate": rows_duplicate,
                 "stream_error": stream_error,
                 "source": "mixpanel",
                 "mixpanel_project_id": self.source.project_id,
@@ -217,6 +241,55 @@ def _validate_period(start: str, end: str) -> tuple[str, str]:
     return start, end
 
 
+def _utc_now() -> datetime.datetime:
+    return datetime.datetime.now(datetime.UTC)
+
+
+def _export_window(start: str, end: str, tz: zoneinfo.ZoneInfo) -> tuple[str, str]:
+    """Return the UTC dates covering local days ``start``..``end``.
+
+    ``to_date`` is capped at the current UTC date: the API answers 400 to a
+    later one, and no events exist there yet. A period reaching a local day
+    that has not started is rejected: capping it would report that day as a
+    complete zero.
+    """
+    now = _utc_now()
+    local_today = now.astimezone(tz).date()
+    if datetime.date.fromisoformat(end) > local_today:
+        raise MixpanelRequestError(
+            f"Period end {end} is later than today ({local_today.isoformat()}) in {tz.key}."
+        )
+    midnight = datetime.time()
+    first = datetime.datetime.combine(datetime.date.fromisoformat(start), midnight, tz)
+    after_last = datetime.datetime.combine(
+        datetime.date.fromisoformat(end) + datetime.timedelta(days=1), midnight, tz
+    )
+    from_date = first.astimezone(datetime.UTC).date()
+    to_date = (after_last.astimezone(datetime.UTC) - datetime.timedelta(seconds=1)).date()
+    return from_date.isoformat(), min(to_date, now.date()).isoformat()
+
+
+def _has_valid_attribution(props: dict[str, Any]) -> bool:
+    return all(
+        props.get(name) is None or isinstance(props[name], str)
+        for name in ("utm_source", "utm_medium", "referrer_host", "$referring_domain")
+    )
+
+
+def _event_identity(
+    event: str, props: dict[str, Any]
+) -> tuple[str, str, str, str] | None:
+    """Mixpanel's own deduplication key; None when it cannot be established.
+
+    Raw export skips the deduplication Mixpanel applies in its reports, and
+    multi-day requests repeat stored rows.
+    """
+    insert_id = props.get("$insert_id")
+    if not insert_id:
+        return None
+    return event, str(props.get("distinct_id")), str(props["time"]), str(insert_id)
+
+
 def _parse_line(
     line: str,
     events: dict[str, str],
@@ -232,11 +305,13 @@ def _parse_line(
     props = record.get("properties")
     if not isinstance(event, str) or not isinstance(props, dict):
         return None
-    outcome_id = events.get(event)
-    if outcome_id is None:
+    if event not in events:
         return None
     timestamp = props.get("time")
     if not isinstance(timestamp, int | float) or isinstance(timestamp, bool):
         return None
-    day = datetime.datetime.fromtimestamp(timestamp, tz=tz).date().isoformat()
-    return day, outcome_id, props
+    try:
+        day = datetime.datetime.fromtimestamp(timestamp, tz=tz).date().isoformat()
+    except (OverflowError, OSError, ValueError):
+        return None
+    return day, event, props

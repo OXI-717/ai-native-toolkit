@@ -7,6 +7,7 @@ Usage:
   ctx-lint.py --all             # force-check every discovered project
   ctx-lint.py --here            # check only the project enclosing CWD
   ctx-lint.py --json            # machine-readable JSON output
+  ctx-lint.py tree <path> --json # expected rule tree; no delivery
   ctx-lint.py --fix             # apply safe auto-fixes
   ctx-lint.py --list-projects   # list discovered project paths, one per line
   ctx-lint.py --bootstrap       # regenerate ~/.ctx/config.json and exit
@@ -30,6 +31,7 @@ import re
 import sys
 import json
 import difflib
+import importlib
 import subprocess
 import traceback
 from datetime import datetime
@@ -37,6 +39,16 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 from people_matcher import find_person_cards
+from ctx_rule_tree import import_path, index_lines
+
+# The public package omits BB delivery. Surface broken dependencies of a
+# present delivery module instead of treating them as an absent feature.
+try:
+    bb_delivery = importlib.import_module("ctx_bb_delivery")
+except ModuleNotFoundError as error:
+    if error.name != "ctx_bb_delivery":
+        raise
+    bb_delivery = None
 
 
 LIB = Path(__file__).parent
@@ -709,6 +721,11 @@ def resolve_import(raw: str, repo_path: Path) -> Path:
     caller can treat "unresolvable" as "broken", not as a crash.
     """
     s = raw.strip()
+    if s.startswith("["):
+        try:
+            s = import_path(s)
+        except ValueError:
+            return _unresolvable("agy-import")
     if "\0" in s:
         return _unresolvable("nul")
     if s.startswith("${CLAUDE_PLUGIN_ROOT}"):
@@ -752,20 +769,10 @@ def parse_imports(agents_path: Path):
 
     raw_rest is the path part after '@'. full_line is the stripped line.
     """
-    results = []
-    try:
-        with agents_path.open("r", encoding="utf-8") as f:
-            for lineno, line in enumerate(f, 1):
-                stripped = line.strip()
-                if not stripped.startswith("@"):
-                    continue
-                rest = stripped[1:].strip()
-                if not rest:
-                    continue
-                results.append((lineno, rest, stripped))
-    except OSError:
-        pass
-    return results
+    text = agents_path.read_text(encoding="utf-8")
+    return [(number, raw, original.strip())
+            for number, original, raw in index_lines(text) if raw is not None]
+
 
 
 # ---------------------------------------------------------------------------
@@ -795,6 +802,7 @@ MEMORY_INDEX_MAX_LINES = 200
 MEMORY_INDEX_MAX_BYTES = 25000
 MAX_IMPORT_TREE_FILES = 500
 MAX_IMPORT_DEPTH = 5
+CLAUDE_IMPORT_HOPS = 4
 _FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
 
 
@@ -813,29 +821,10 @@ def estimate_tokens(text: str) -> int:
 
 def _classify_lines(text: str):
     """Yield (line, raw_import_or_None), skipping @-lines inside code fences."""
-    fence_char = None
-    fence_length = 0
-    for line in text.splitlines():
-        marker = _FENCE_RE.match(line)
-        if marker and fence_char is None:
-            fence_char = marker.group(1)[0]
-            fence_length = len(marker.group(1))
-            yield line, None
-            continue
-        if fence_char is not None:
-            stripped = line.strip()
-            if stripped.startswith(fence_char * fence_length):
-                remainder = stripped.lstrip(fence_char)
-                if not remainder and len(stripped) >= fence_length:
-                    fence_char = None
-                    fence_length = 0
-            yield line, None
-            continue
-        stripped = line.strip()
-        if stripped.startswith("@") and len(stripped) > 1:
-            yield line, stripped[1:].split()[0]
-        else:
-            yield line, None
+    for _number, line, raw in index_lines(text):
+        # Preserve the budget estimator's legacy path-token behavior. The
+        # expected-tree command uses the full portable import parser.
+        yield line, raw.split()[0] if raw is not None else None
 
 
 def _import_targets(text: str):
@@ -845,7 +834,7 @@ def _import_targets(text: str):
             yield raw
 
 
-def walk_import_tree(root: Path, *, return_truncated: bool = False):
+def walk_import_tree(root: Path, *, return_truncated: bool = False, max_depth: int = MAX_IMPORT_DEPTH):
     """Return every file inlined from ``root`` via recursive @-imports.
 
     Paths resolve relative to the importing file (as Claude Code does), each
@@ -866,7 +855,8 @@ def walk_import_tree(root: Path, *, return_truncated: bool = False):
             text = path.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
-        targets = list(_import_targets(text))
+        # AGY inclusions are checked by the expected-rule tree and BB renderer.
+        targets = [raw for raw in _import_targets(text) if not raw.startswith("[")]
         # Claude Code does not expand ${...} in @-imports, so such an import is
         # never loaded even though resolve_import() can find it.
         env_var = [raw for raw in targets if "${" in raw]
@@ -888,7 +878,7 @@ def walk_import_tree(root: Path, *, return_truncated: bool = False):
                 # Symlink loop or unresolvable path: skip, never crash the hook.
                 continue
         unseen_children = [child for child in children if child not in seen]
-        if depth < MAX_IMPORT_DEPTH:
+        if depth < max_depth:
             for child in reversed(children):
                 stack.append((child, depth + 1, str(path)))
         elif unseen_children:
@@ -995,6 +985,19 @@ def _claude_loads_agents(claude: Path, agents: Path) -> bool:
     return False
 
 
+def _is_bb_delivery_pointer(claude: Path) -> bool:
+    """True if CLAUDE.md delegates startup rules to BB workspace delivery (.bb/AGENTS.md)."""
+    if bb_delivery is None or not claude.is_file():
+        return False
+    try:
+        return (
+            claude.read_text(encoding="utf-8", errors="replace").strip()
+            == bb_delivery.CLAUDE_POINTER.strip()
+        )
+    except OSError:
+        return False
+
+
 def check_context_budget(agents: Path, repo_path: Path, fm: dict):
     """Return (issues, budget_info) for the startup context of this project."""
     issues = []
@@ -1003,7 +1006,15 @@ def check_context_budget(agents: Path, repo_path: Path, fm: dict):
         issues.append(bad)
 
     claude = repo_path / "CLAUDE.md"
-    files, truncated = walk_import_tree(claude, return_truncated=True)
+    is_bb_pointer = _is_bb_delivery_pointer(claude)
+    if is_bb_pointer:
+        bb_agents = repo_path / ".bb" / "AGENTS.md"
+        root = bb_agents if bb_agents.is_file() else agents
+    else:
+        root = claude
+    files, truncated = walk_import_tree(
+        root, return_truncated=True, max_depth=CLAUDE_IMPORT_HOPS,
+    )
     if claude.is_symlink() and not claude.is_file():
         truncated = True
         issues.append({
@@ -1066,7 +1077,7 @@ def check_context_budget(agents: Path, repo_path: Path, fm: dict):
                 "confidence": "none",
             })
 
-    if _claude_loads_agents(claude, agents):
+    if _claude_loads_agents(claude, agents) or is_bb_pointer:
         try:
             body_chars, sections = _agents_body_sections(
                 agents.read_text(encoding="utf-8", errors="replace"))
@@ -1326,9 +1337,20 @@ def check_project(repo_path: Path) -> dict:
                 for ln in strip_html_comments(claude_content).splitlines()
                 if ln.strip()
             ]
-            has_agents_import = any(ln == "@AGENTS.md" for ln in meaningful)
-            extras = [ln for ln in meaningful if ln != "@AGENTS.md"]
-            if not has_agents_import:
+            has_agents_import = any(line in ("@AGENTS.md", "@./AGENTS.md") for line in meaningful)
+            extras = [
+                line for line in meaningful if line not in ("@AGENTS.md", "@./AGENTS.md")
+            ]
+            if bb_delivery is not None and claude_content.strip() == bb_delivery.CLAUDE_POINTER.strip():
+                prepared = bb_delivery.prepared_workspace_matches(repo_path)
+                report["info"]["bb_delivery"] = "prepared_not_observed" if prepared else "missing_or_stale"
+                if not prepared:
+                    report["issues"].append({
+                        "type": "bb_delivery_missing_or_stale",
+                        "severity": "warn",
+                        "description": "CLAUDE.md points to a missing or stale BB workspace rules file.",
+                    })
+            elif not has_agents_import:
                 report["issues"].append({
                     "type": "claude_md_missing_agents_import",
                     "severity": "warn",
@@ -1371,32 +1393,16 @@ def check_project(repo_path: Path) -> dict:
             })
             return report
 
-        # Detect a foreign AGENTS.md: no `load_strategy` field is the canonical marker.
-        # These files are typically auto-generated by other plugins (e.g. bk's generate-context)
-        # or hand-written without our frontmatter schema. We skip them from further validation
-        # to avoid noise (but the CLAUDE.md wrapper check above already ran — that applies
-        # universally). --list-projects still lists them so user knows they exist.
+        # File integrity is independent of the optional ctx schema.
         is_managed = "load_strategy" in fm
+        report["info"]["managed"] = is_managed
         if not is_managed:
-            # Startup-context size matters to every Claude Code session, managed
-            # or not — run the budget check here too, like the wrapper check.
-            budget_issues, budget_info = check_context_budget(agents, repo_path, fm)
-            report["issues"].extend(budget_issues)
-            report["info"]["budget"] = budget_info
-            has_issues = bool(report["issues"])
-            if has_issues:
-                report["status"] = "warn"
-            else:
-                report["status"] = "unmanaged"
-            report["project"] = report["project"] or "(not ctx managed)"
-            report["info"]["unmanaged_reason"] = (
-                "AGENTS.md has no `load_strategy` field — not ctx managed, skipping import/key_people checks"
-            )
-            return report
+            report["project"] = report["project"] or repo_path.name
+            report["info"]["schema_checks"] = "not_applicable"
 
         strategy = fm.get("load_strategy")
         report["info"]["strategy"] = strategy
-        if strategy not in VALID_STRATEGIES:
+        if is_managed and strategy not in VALID_STRATEGIES:
             report["issues"].append({
                 "type": "unknown_load_strategy",
                 "severity": "warn",
@@ -1425,11 +1431,14 @@ def check_project(repo_path: Path) -> dict:
             })
             return report
 
+        body_chars, body_sections = _agents_body_sections(content)
+        report["info"]["agents_body"] = dict(chars=body_chars, sections=body_sections[:5])
+
         # End marker check
         has_start = START_MARKER in content
         has_end = END_MARKER in content
         report["info"]["has_end_marker"] = (not has_start) or has_end
-        if has_start and not has_end:
+        if is_managed and has_start and not has_end:
             report["issues"].append({
                 "type": "missing_end_marker",
                 "severity": "warn",
@@ -1468,7 +1477,7 @@ def check_project(repo_path: Path) -> dict:
                 continue
 
             target = resolve_import(rest, repo_path)
-            if target.exists():
+            if target.is_file():
                 continue
             # Suppress duplicate noise for consumer projects whose broken
             # _ecosystem link already failed above — all `_ecosystem/*`
@@ -1483,7 +1492,7 @@ def check_project(repo_path: Path) -> dict:
                 continue
             suggest_name, confidence, _ratio = find_suggestion(target)
             suggest_fix = None
-            if suggest_name:
+            if suggest_name and not rest.startswith("["):
                 # Build suggested @-import line, preserving the original "shape".
                 suggest_fix = _rebuild_import_line(rest, target, suggest_name, repo_path)
             report["issues"].append({
@@ -1513,7 +1522,7 @@ def check_project(repo_path: Path) -> dict:
         # design (orchestrator has no project-level people, consumers defer
         # to hub/orchestrator). For `alpha` it's also optional — check runs
         # only when key_people is declared non-empty.
-        kp = fm.get("key_people") or []
+        kp = (fm.get("key_people") or []) if is_managed else []
         if isinstance(kp, list):
             report["info"]["key_people_count"] = len(kp)
             report["issues"].extend(check_key_people(kp))
@@ -1735,6 +1744,10 @@ def format_human(reports, scope=None):
         if strategy and strategy != "alpha":
             out.append(f"  strategy: {strategy}")
 
+        if "agents_body" in info:
+            out.append(f"  AGENTS.md own text: {info['agents_body']['chars']} chars (excluding imports/frontmatter/auto-zone)")
+        if info.get("managed") is False:
+            out.append("  schema: none; file/import checks performed, schema-specific checks not applicable")
         # Imports
         bad_imports = broken + env_var
         if import_count == 0:
@@ -1841,10 +1854,29 @@ def format_human(reports, scope=None):
 # CLI
 # ---------------------------------------------------------------------------
 
+def _owner_subcommand_main(name, module_name):
+    """Load a subcommand that only exists in the owner's checkout.
+
+    The public export ships without these modules, so they are imported by name
+    at call time and a missing one is reported instead of crashing. Any other
+    missing module is a real breakage and stays loud.
+    """
+    try:
+        return importlib.import_module(module_name).main
+    except ModuleNotFoundError as error:
+        if error.name != module_name:
+            raise
+        print(f"ctx-lint: subcommand '{name}' is not included in this distribution", file=sys.stderr)
+        return None
+
+
 def main():
     argv = sys.argv[1:]
+    if argv and argv[0] == 'agents':
+        agents_main = _owner_subcommand_main('agents', 'ctx_agent_standard')
+        return agents_main(argv[1:]) if agents_main else 2
     # Locate the subcommand without mistaking option values for paths/commands.
-    value_options = {"--projects-json", "--report-dir", "--notify-script", "--host-id"}
+    value_options = {"--fleet-repo", "--projects-json", "--report-dir", "--notify-script", "--host-id", "--status-file"}
     skip_value = False
     for index, arg in enumerate(argv):
         if skip_value:
@@ -1853,9 +1885,15 @@ def main():
         if arg in value_options:
             skip_value = True
             continue
+        if arg == "tree":
+            from ctx_rule_tree import main as tree_main
+            return tree_main(argv[:index] + argv[index + 1:])
+        if arg == "deliver":
+            delivery_main = _owner_subcommand_main('deliver', 'ctx_bb_delivery')
+            return delivery_main(argv[:index] + argv[index + 1:]) if delivery_main else 2
         if arg == "fleet":
-            from ctx_fleet import main as fleet_main
-            return fleet_main(argv[:index] + argv[index + 1:])
+            fleet_main = _owner_subcommand_main('fleet', 'ctx_fleet')
+            return fleet_main(argv[:index] + argv[index + 1:]) if fleet_main else 2
         if not arg.startswith("-"):
             break
     json_mode = "--json" in argv

@@ -6,15 +6,14 @@ Only allowlisted summary fields cross this boundary, never provider/query rows.
 from __future__ import annotations
 
 import argparse
-from contextlib import contextmanager
-from datetime import datetime, timezone
 import hashlib
 import json
 import math
-from pathlib import Path
 import sqlite3
+from contextlib import contextmanager
+from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
-
 
 MAX_JSON_BYTES = 32_000_000
 STALE_AFTER_DAYS = 14
@@ -45,12 +44,12 @@ def _json(path: Path) -> dict[str, Any]:
         raise ValueError("evidence file exceeds size limit")
     value = json.loads(data)
     if not isinstance(value, dict):
-        raise ValueError("evidence must be an object")
+        raise TypeError("evidence must be an object")
     return value
 
 
 def readonly_storage(path: Path):
-    from seo_observer.storage import SEOStorage
+    from seo_observer.storage import SEOStorage  # deptry: ignore[DEP001]
 
     class ReadOnlyStorage(SEOStorage):
         @contextmanager
@@ -73,10 +72,10 @@ def _date(value: Any) -> datetime | None:
     if not isinstance(value, str):
         return None
     try:
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        parsed = datetime.fromisoformat(value)
         if parsed.tzinfo is None:
-            parsed = parsed.replace(tzinfo=timezone.utc)
-        return parsed.astimezone(timezone.utc)
+            parsed = parsed.replace(tzinfo=UTC)
+        return parsed.astimezone(UTC)
     except (ValueError, OverflowError):
         return None
 
@@ -110,7 +109,7 @@ def _quality(entry: dict[str, Any], now: datetime) -> None:
 def _verified(manifest_path: Path, descriptor: dict[str, Any]) -> Path:
     name, digest = descriptor.get("path"), descriptor.get("sha256")
     if not isinstance(name, str) or not isinstance(digest, str):
-        raise ValueError("artifact requires path and hash")
+        raise TypeError("artifact requires path and hash")
     path = (manifest_path.parent / name).resolve()
     if not path.is_relative_to(manifest_path.parent.resolve()):
         raise ValueError("artifact escapes manifest directory")
@@ -129,7 +128,7 @@ def _manifest_entries(path: Path, project: str) -> list[dict[str, Any]]:
     artifacts = manifest.get("artifacts", [])
     descriptors = list(files.values()) if isinstance(files, dict) else artifacts
     if not isinstance(descriptors, list):
-        raise ValueError("invalid artifact manifest")
+        raise TypeError("invalid artifact manifest")
     by_name = {Path(item["path"]).name: item for item in descriptors
                if isinstance(item, dict) and isinstance(item.get("path"), str)}
     provenance = {"manifest_path": str(path), "manifest_sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
@@ -184,7 +183,7 @@ def _manifest_entries(path: Path, project: str) -> list[dict[str, Any]]:
                 quality = "unknown"
             period = provider.get("period", {})
             if not isinstance(period, dict):
-                raise ValueError("invalid provider period")
+                raise TypeError("invalid provider period")
             entries.append({"kind": "provider_audit", "source": source,
                             "observed_at": _stamp(item.get("observed_at")),
                             "created_at": _stamp(manifest.get("created_at")),
@@ -198,7 +197,7 @@ def _manifest_entries(path: Path, project: str) -> list[dict[str, Any]]:
 
 
 def _database_entries(path: Path, project: str, now: datetime) -> list[dict[str, Any]]:
-    from seo_observer.snapshots import build_snapshot
+    from seo_observer.snapshots import build_snapshot  # deptry: ignore[DEP001]
 
     storage = readonly_storage(path)
     periods = storage.fetchall("SELECT DISTINCT reporting_period_id FROM search_performance WHERE project_id = ? AND is_current = 1 AND segment_id NOT IN ('total', 'brand')", (project,))
@@ -249,13 +248,16 @@ def _manifests(config: Path, project: str, home: Path, roots: tuple[Path, ...]) 
 
 def read_existing_evidence(config: Path, *, home: Path | None = None,
                            roots: tuple[Path, ...] = (), now: datetime | None = None) -> dict[str, Any]:
-    from seo_observer.config import load_project_config, observer_home
+    from seo_observer.config import (  # deptry: ignore[DEP001]
+        load_project_config,
+        observer_home,
+    )
 
     config = Path(config).resolve()
     loaded = load_project_config(config)
     project = loaded.project.namespace
     home = home or observer_home()
-    now = now or datetime.now(timezone.utc)
+    now = now or datetime.now(UTC)
     entries, rejected = [], 0
     for manifest in _manifests(config, project, home, roots):
         try:
@@ -266,7 +268,7 @@ def read_existing_evidence(config: Path, *, home: Path | None = None,
     if database.is_file():
         try:
             entries.extend(_database_entries(database, project, now))
-        except (OSError, sqlite3.Error, ValueError, KeyError):
+        except (OSError, sqlite3.Error, ValueError, TypeError, KeyError):
             rejected += 1
     for entry in entries:
         _quality(entry, now)
@@ -297,7 +299,7 @@ def main() -> int:
     args = parser.parse_args()
     try:
         payload = read_existing_evidence(args.config, roots=tuple(args.root))
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - isolate third-party errors at the JSON boundary
         # Exception text may contain config values or SQL; never forward it.
         payload = {"ok": False, "quality": "missing", "error": {"code": "EXISTING_EVIDENCE_UNAVAILABLE", "message": "Existing Observer evidence could not be read.", "type": type(exc).__name__}}
     print(json.dumps(payload, ensure_ascii=True, allow_nan=False))

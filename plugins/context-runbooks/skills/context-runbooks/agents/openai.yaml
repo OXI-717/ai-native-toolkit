@@ -2,4 +2,3 @@
 interface:
   display_name: "Context Runbooks:Context Runbooks"
   short_description: "Interview the user and generate a personal/team Claude Code context structure"
-  default_prompt: "Use `context-runbooks`."

@@ -70,6 +70,15 @@
       });
       const empty = view.querySelector('[data-serp-empty]');
       if (empty) empty.hidden = visible > 0;
+      document.querySelectorAll('[data-serp-cell]').forEach(cell => {
+        let selected = null;
+        cell.querySelectorAll('[data-serp-rank]').forEach(rank => {
+          rank.hidden = selects.some((select, i) => select && rank.dataset[['serpEngine','serpDevice','serpRegion','serpMarket'][i]] !== select.value);
+          if (!rank.hidden) selected = rank;
+        });
+        cell.querySelector('[data-serp-rank-empty]').hidden = Boolean(selected);
+        cell.closest('td').dataset.sortValue = selected?.dataset.rank ?? '';
+      });
     }
     selects.filter(Boolean).forEach(select => select.addEventListener('change', () => {
       if (select === selects[3]) {

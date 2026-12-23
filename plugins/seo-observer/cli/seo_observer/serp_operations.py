@@ -1,8 +1,9 @@
 """Audited operator actions. Keyword synchronization never checks paid positions."""
 
 import json
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 
+from seo_observer.serp_errors import SerpValidationError
 from seo_observer.serp_storage import ensure_schema
 
 
@@ -13,7 +14,7 @@ def audit(con, tenant, project, event, details):
             tenant,
             str(project),
             event,
-            datetime.now(timezone.utc).isoformat(),
+            datetime.now(UTC).isoformat(),
             json.dumps(details, ensure_ascii=False),
         ),
     )
@@ -22,7 +23,7 @@ def audit(con, tenant, project, event, details):
 def reset_uncertain(storage, *, tenant, project_id, week, confirm_not_charged, reason):
     """Operator must verify the provider did not charge before releasing a week."""
     if not confirm_not_charged or not reason.strip():
-        raise ValueError("Reset requires --confirm-not-charged and --reason")
+        raise SerpValidationError("Reset requires --confirm-not-charged and --reason")
     date.fromisoformat(week + "-1")
     ensure_schema(storage)
     with storage.connect() as con:
@@ -33,7 +34,7 @@ def reset_uncertain(storage, *, tenant, project_id, week, confirm_not_charged, r
             key,
         ).fetchone()
         if row is None or row["status"] != "uncertain":
-            raise ValueError("Only an uncertain week can be reset")
+            raise SerpValidationError("Only an uncertain week can be reset")
         audit(
             con,
             tenant,
@@ -57,7 +58,7 @@ def keyword_plan(inventory, expected):
     from seo_observer.keyword_clusters import split_keyword_comment
 
     if not expected:
-        raise ValueError("Refusing an empty configured population")
+        raise SerpValidationError("Refusing an empty configured population")
     available = set(expected)
     plan = {"remove": [], "rename": [], "add": []}
     ordered = sorted(
@@ -143,7 +144,7 @@ def sync_keywords(storage, config, market, client, *, apply=False):
     completed = []
     try:
         if str(client.project_state(project_id=project).get("status_positions")) != "0":
-            raise ValueError("Cannot synchronize while positions are being checked")
+            raise SerpValidationError("Cannot synchronize while positions are being checked")
         # Delete duplicates first so renaming cannot collide with another stored name.
         for row in plan["remove"]:
             client.delete_keyword(project_id=project, keyword_id=row["id"])
@@ -161,7 +162,7 @@ def sync_keywords(storage, config, market, client, *, apply=False):
             len(actual) != len(expected)
             or {normalized(r["name"]) for r in actual} != expected
         ):
-            raise ValueError("Keyword synchronization verification failed")
+            raise SerpValidationError("Keyword synchronization verification failed")
     except Exception:
         with storage.connect() as con:
             audit(

@@ -1,8 +1,15 @@
 # AI Visibility Import
 
-`seo_observer.ai_visibility_import` normalizes the read-only Elmo envelope emitted by
-`seo-hub`. The module does not call Elmo, does not trigger prompt runs, and does not
-duplicate Elmo formulas.
+`seo_observer.ai_visibility_import` normalizes the read-only AI visibility
+envelopes emitted by `seo-hub`. The module does not call Elmo, does not
+trigger prompt runs, and does not duplicate Elmo formulas.
+
+Envelopes carry a provider token; the storage gate accepts `elmo` (the
+automated exporter) and `manual` (the canonical token for hand-assembled v1
+envelopes covering surfaces no confirmed API exports — DeepSeek, Алиса,
+Нейро). The receipt, observations, manifest labels, and draft action evidence
+references preserve the envelope provider instead of relabeling everything as
+Elmo.
 
 ## Evidence Semantics
 
@@ -21,6 +28,36 @@ non-branded prompts. Mention observations and citation observations are separate
 
 `citation-domains` rows are emitted with role `opportunity_candidate`; they are not treated
 as backlink/referring-domain evidence.
+
+## Mention sentiment
+
+Each mention inside an executed prompt's `mention` observation row is
+normalized to `{brand_id, sentiment, sentiment_quote, sentiment_source}`:
+
+- `sentiment`: `positive`, `neutral`, `negative`, or `unknown`. A missing or
+  unrecognized label is `unknown` — an unassessed mention is never reported
+  as neutral.
+- `sentiment_quote`: a short (≤280 chars) provider-supplied rationale for the
+  assessment, or `null`.
+- `sentiment_source`: who produced the assessment — `provider` for
+  envelope-supplied labels, an explicit `sentiment_source` string from the
+  payload when present (e.g. a local classifier name), or `none` when no
+  assessment exists. The importer never calls a model or runs a classifier;
+  every label arrives pre-scored in the envelope.
+
+Prompt rows carry the same normalized mentions plus `sentiment_counts` per
+label. `sentiment_summary` aggregates the window over executed prompts:
+`counts` per label, `scored_mentions` (non-`unknown`), `negative_share` over
+scored mentions (`null` when nothing is scored), and `sentiment_sources` —
+the distinct scoring sources in use (`sentiment_source` reports that single
+source, `mixed`, or `none`).
+
+`compare_sentiment_windows(baseline, observation)` reports the negative-share
+shift between two import results. A changed scoring methodology between
+periods — different `sentiment_sources`, including `mixed` on either side —
+is `not_comparable` (`sentiment_source_mismatch`); a changed prompt basket is
+`prompt_set_mismatch`. A window with no scored mentions establishes no
+methodology and yields a `null` shift rather than a fabricated zero.
 
 ## Citation platform types
 

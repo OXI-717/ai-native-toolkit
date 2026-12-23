@@ -8,13 +8,13 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from seo_observer.config import ProjectConfig, observer_home
 from seo_observer.storage import default_database_path
-
 
 AI_REFERRAL_SOURCE_LAST_CHECKED = "2026-08-18"
 AI_REFERRAL_SOURCES: dict[str, tuple[str, ...]] = {

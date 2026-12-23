@@ -16,10 +16,10 @@ import os
 import posixpath
 import sys
 import urllib.parse
-from datetime import datetime, timezone
+from collections.abc import Callable
+from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Callable
 
 from seo_observer.runtime_health import evaluate_health
 
@@ -72,7 +72,7 @@ def _contained_real_path(path: Path, exports_root: Path) -> Path | None:
 
 
 def make_server(*, host: str, port: int, exports_dir: Path, state_file: Path,
-                clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc)) -> ThreadingHTTPServer:
+                clock: Callable[[], datetime] = lambda: datetime.now(UTC)) -> ThreadingHTTPServer:
     exports_dir = Path(exports_dir)
     state_file = Path(state_file)
 
@@ -97,8 +97,8 @@ def make_server(*, host: str, port: int, exports_dir: Path, state_file: Path,
             path = urllib.parse.urlsplit(self.path).path
             sys.stderr.write(f"{self.address_string()} - {self.command} {path} {code}\n")
 
-        def log_message(self, fmt: str, *args: object) -> None:
-            sys.stderr.write(f"{self.address_string()} - {fmt % args}\n")
+        def log_message(self, format: str, *args: object) -> None:
+            sys.stderr.write(f"{self.address_string()} - {format % args}\n")
 
         def _send(self, status: int, body: bytes = b"", *,
                   content_type: str = "text/plain; charset=utf-8",
@@ -184,7 +184,7 @@ def make_server(*, host: str, port: int, exports_dir: Path, state_file: Path,
                     self._static(head_only)
             except (BrokenPipeError, ConnectionResetError):
                 pass
-            except Exception:
+            except Exception:  # noqa: BLE001 - keep unexpected handler failures inside the HTTP boundary
                 self.log_error("handler error")
                 if self._response_started:
                     # A status line was already sent (e.g. mid-body failure);

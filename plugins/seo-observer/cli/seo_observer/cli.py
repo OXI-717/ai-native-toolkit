@@ -22,18 +22,11 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from seo_observer import __version__
 from seo_observer import ai_prompts as ai_prompts_mod
 from seo_observer import ai_readiness as ai_readiness_mod
-from seo_observer.actions import ActionError, load_action, persist_action, persist_actions
-from seo_observer.config import (
-    ConfigError,
-    ProjectRegistry,
-    compute_config_hash,
-    discover_project_config,
-    load_project_config,
-    observer_home,
-)
-from seo_observer.credential_source import (
-    apply_credential_source,
-    doctor_credential_source,
+from seo_observer.actions import (
+    ActionError,
+    load_action,
+    persist_action,
+    persist_actions,
 )
 from seo_observer.comparisons import compare_periods
 from seo_observer.competitors import (
@@ -51,10 +44,22 @@ from seo_observer.composite_report import (
     CompositeReportOptions,
     build_composite_report,
 )
+from seo_observer.config import (
+    ConfigError,
+    ProjectRegistry,
+    compute_config_hash,
+    discover_project_config,
+    load_project_config,
+    observer_home,
+)
 from seo_observer.crawl import (
     StdlibCrawlTransport,
-    _normalize_url as normalize_crawl_url,
     crawl_properties,
+)
+from seo_observer.crawl import _normalize_url as normalize_crawl_url
+from seo_observer.credential_source import (
+    apply_credential_source,
+    doctor_credential_source,
 )
 from seo_observer.ga4 import (
     GA4Adapter,
@@ -68,43 +73,53 @@ from seo_observer.gsc import (
     GSCPeriod,
     GSCSource,
     SearchAnalyticsQuery,
-    _gsc_access_token,
     _gsc_access_token_from_fields,
-    _gsc_access_token_from_oauth_file,
     doctor_gsc_source,
 )
-from seo_observer.metrica import MetricaAdapter, MetricaSource, Period as MetricaPeriod, doctor_metrica_source
-from seo_observer.mixpanel import MixpanelAdapter, MixpanelExportTransport, MixpanelSource
+from seo_observer.metrica import MetricaAdapter, MetricaSource, doctor_metrica_source
+from seo_observer.metrica import Period as MetricaPeriod
+from seo_observer.mixpanel import (
+    MixpanelAdapter,
+    MixpanelExportTransport,
+    MixpanelSource,
+)
+from seo_observer.opportunities import OpportunityOptions, build_opportunity_report
 from seo_observer.outcomes import (
     AggregateOutcomeAdapter,
     AggregateOutcomeSource,
     HttpAggregateTransport,
-    Period as OutcomePeriod,
     descriptor_from_source_fields,
     doctor_outcome_source,
     reduce_outcome_facts,
 )
-from seo_observer.opportunities import OpportunityOptions, build_opportunity_report
-from seo_observer.provider_audit import build_provider_audit_payload, collect_provider_audit_sources
+from seo_observer.outcomes import Period as OutcomePeriod
+from seo_observer.provider_audit import (
+    build_provider_audit_payload,
+    collect_provider_audit_sources,
+)
 from seo_observer.report_rendering import write_polished_report_artifacts
 from seo_observer.runtime_health import record_collect
 from seo_observer.serp import doctor_serp_source
-from seo_observer.webmaster import WebmasterAdapter, WebmasterPeriod, WebmasterSource, doctor_webmaster_source
-from seo_observer.wordstat import doctor_wordstat_source
 from seo_observer.storage import (
     CollectionRun,
     CrawlPageObservation,
     OutcomeMetricObservation,
     RawArtifact,
-    SEOStorage,
     SearchPerformanceObservation,
+    SEOStorage,
     SourceRequest,
     StorageError,
     TrafficMetricObservation,
     default_database_path,
     resolve_raw_artifact_path,
 )
-
+from seo_observer.webmaster import (
+    WebmasterAdapter,
+    WebmasterPeriod,
+    WebmasterSource,
+    doctor_webmaster_source,
+)
+from seo_observer.wordstat import doctor_wordstat_source
 
 NOT_IMPLEMENTED_COMMANDS: tuple[str, ...] = ()
 MIN_OUTCOME_MATURATION_DAYS = 7
@@ -140,6 +155,9 @@ def _install_check() -> dict[str, Any]:
     }
 
 
+from seo_observer.gsc_migration import readiness as gsc_storage_readiness
+
+
 def doctor_payload(args: argparse.Namespace | None = None) -> dict[str, Any]:
     local_home = observer_home()
     project_config = _selected_config_path(args or argparse.Namespace())
@@ -163,7 +181,7 @@ def doctor_payload(args: argparse.Namespace | None = None) -> dict[str, Any]:
             extra_checks["credentials"] = doctor_credential_source(
                 config.credential_source,
                 required_env=_required_env_names(config),
-                env=os.environ,
+                env=dict(os.environ),
             )
             project_check = {
                 "ok": True,
@@ -177,9 +195,17 @@ def doctor_payload(args: argparse.Namespace | None = None) -> dict[str, Any]:
             if metrica is not None:
                 extra_checks["yandex_metrica"] = doctor_metrica_source(
                     metrica.fields,
-                    env=os.environ,
+                    env=dict(os.environ),
                 )
             gsc = config.sources.get("google_search_console")
+            if gsc is not None and gsc.enabled:
+                try:
+                    extra_checks["gsc_storage"] = {
+                        **gsc_storage_readiness(default_database_path(config.project.namespace, local_home), config.project.namespace),
+                        "required": bool(gsc.required), "source": "google_search_console", "enabled": True,
+                    }
+                except (OSError, sqlite3.Error):
+                    extra_checks["gsc_storage"] = {"ok": False, "status": "storage_unreadable", "required": bool(gsc.required), "source": "google_search_console", "enabled": True}
             if gsc is not None:
                 extra_checks["google_search_console"] = doctor_gsc_source(
                     gsc.fields,
@@ -191,7 +217,7 @@ def doctor_payload(args: argparse.Namespace | None = None) -> dict[str, Any]:
                         for binding in config.source_bindings
                         if binding.source == "google_search_console"
                     ],
-                    env=os.environ,
+                    env=dict(os.environ),
                 )
             ga4 = config.sources.get("ga4")
             if ga4 is not None:
@@ -205,7 +231,7 @@ def doctor_payload(args: argparse.Namespace | None = None) -> dict[str, Any]:
                         for binding in config.source_bindings
                         if binding.source == "ga4"
                     ],
-                    env=os.environ,
+                    env=dict(os.environ),
                 )
             webmaster = config.sources.get("yandex_webmaster")
             if webmaster is not None:
@@ -219,20 +245,20 @@ def doctor_payload(args: argparse.Namespace | None = None) -> dict[str, Any]:
                         for binding in config.source_bindings
                         if binding.source == "yandex_webmaster"
                     ],
-                    env=os.environ,
+                    env=dict(os.environ),
                 )
             wordstat = config.sources.get("wordstat")
             if wordstat is not None:
                 extra_checks["wordstat"] = doctor_wordstat_source(
                     wordstat.fields,
-                    env=os.environ,
+                    env=dict(os.environ),
                 )
             serp = config.sources.get("serp")
             if serp is not None:
                 extra_checks["serp"] = _doctor_serp_source(
                     source=serp,
                     providers=config.providers,
-                    env=os.environ,
+                    env=dict(os.environ),
                 )
             for source_name in ("competitor_discovery", "competitor_research"):
                 source = config.sources.get(source_name)
@@ -241,7 +267,7 @@ def doctor_payload(args: argparse.Namespace | None = None) -> dict[str, Any]:
                         source_name=source_name,
                         source=source,
                         providers=config.providers,
-                        env=os.environ,
+                        env=dict(os.environ),
                     )
             for source_name, source in config.sources.items():
                 if source_name.startswith("outcome_"):
@@ -475,6 +501,20 @@ def build_parser() -> argparse.ArgumentParser:
 
     from seo_observer.serp_cli import register_serp
     register_serp(subparsers, common, selectors)
+
+    activation = subparsers.add_parser("activation-report", parents=[common])
+    activation.add_argument("--behavior", required=True)
+    activation.add_argument("--accounts", required=True)
+    activation.add_argument("--output-dir", required=True)
+    activation.set_defaults(handler=_handle_activation_report)
+
+    behavior = subparsers.add_parser("behavior", parents=[common, selectors])
+    behavior.add_argument("--date1", required=True)
+    behavior.add_argument("--date2", required=True)
+    behavior.add_argument("--output-dir", required=True)
+    behavior.add_argument("--goal-id", type=int, action="append", default=[])
+    behavior.add_argument("--max-rows", type=int, default=10000)
+    behavior.set_defaults(handler=_handle_behavior)
 
     actions = subparsers.add_parser("actions", parents=[common, selectors])
     actions_subparsers = actions.add_subparsers(dest="actions_command", required=True)
@@ -849,7 +889,7 @@ def _append_collect_state(args: argparse.Namespace, payload: dict[str, Any], sta
             state_file,
             payload,
             required=required,
-            finished_at=dt.datetime.now(dt.timezone.utc),
+            finished_at=dt.datetime.now(dt.UTC),
         )
     except OSError as exc:
         payload["state_file_error"] = {"error_type": exc.__class__.__name__, "error": str(exc)}
@@ -950,6 +990,37 @@ def _handle_outcomes(args: argparse.Namespace) -> int:
             "Action outcome measurement failed before a comparable result could be built.",
             {"error_type": exc.__class__.__name__, "error": str(exc)},
         )
+    return _emit_payload(args, payload)
+
+
+def _handle_activation_report(args: argparse.Namespace) -> int:
+    from seo_observer.activation import build_activation_report
+
+    try:
+        payload = build_activation_report(behavior_path=Path(args.behavior),
+                                          accounts_path=Path(args.accounts),
+                                          output_dir=Path(args.output_dir))
+    except ConfigError as exc:
+        return _emit_error(args, exc)
+    return _emit_payload(args, payload)
+
+
+def _handle_behavior(args: argparse.Namespace) -> int:
+    from seo_observer.behavior import collect_behavior
+
+    try:
+        path = _selected_config_path(args)
+        if path is None:
+            raise ConfigError("CONFIG_NOT_FOUND", "Project config was not found.")
+        config = load_project_config(path)
+        apply_credential_source(config.credential_source, os.environ)
+        payload = collect_behavior(
+            config, start=args.date1, end=args.date2, output_dir=Path(args.output_dir),
+            env=dict(os.environ), transport_factory=_JsonHttpTransport,
+            goal_ids=tuple(args.goal_id), max_rows=args.max_rows,
+        )
+    except ConfigError as exc:
+        return _emit_error(args, exc)
     return _emit_payload(args, payload)
 
 
@@ -1147,7 +1218,7 @@ def _handle_backup(args: argparse.Namespace) -> int:
             backup_dir=Path(str(args.dir)),
             recipient=recipient,
             remote=remote,
-            now=dt.datetime.now(dt.timezone.utc),
+            now=dt.datetime.now(dt.UTC),
         )
     except BackupError as exc:
         payload = _structured_error_payload(exc.code, exc.message, {})
@@ -1193,12 +1264,12 @@ def _export_payload(args: argparse.Namespace) -> dict[str, Any]:
     storage.bootstrap()
     try:
         end_date = (
-            dt.date.fromisoformat(str(getattr(args, "date")))
+            dt.date.fromisoformat(str(args.date))
             if getattr(args, "date", None)
             else None
         )
         week_start = (
-            dt.date.fromisoformat(str(getattr(args, "week_start")))
+            dt.date.fromisoformat(str(args.week_start))
             if getattr(args, "week_start", None)
             else None
         )
@@ -1621,7 +1692,7 @@ def _actions_add_payload(args: argparse.Namespace) -> dict[str, Any]:
     str_changed_at = str(raw_changed_at).strip()
     try:
         s = str_changed_at
-        if s.endswith("Z") or s.endswith("z"):
+        if s.endswith(("Z", "z")):
             s = s[:-1] + "+00:00"
         changed_at = (dt.date.fromisoformat(s) if len(s) == 10 else dt.datetime.fromisoformat(s).date()).isoformat()
     except ValueError as exc:
@@ -2224,9 +2295,7 @@ def _search_row_target_allowed(
     matches = _search_row_matches_targets(row, include_targets or exclude_targets or {})
     if include_targets is not None and not matches:
         return False
-    if exclude_targets is not None and matches:
-        return False
-    return True
+    return not (exclude_targets is not None and matches)
 
 
 def _search_row_matches_targets(row: dict[str, Any], targets: dict[str, list[str]]) -> bool:
@@ -2237,7 +2306,7 @@ def _search_row_matches_targets(row: dict[str, Any], targets: dict[str, list[str
     return str(row.get("page_url") or "") in urls or str(row.get("query_text") or "") in queries
 
 
-def _aggregate_search(rows: list[dict[str, Any]]) -> dict[str, float]:
+def _aggregate_search(rows: list[dict[str, Any]]) -> dict[str, float | None]:
     clicks = sum(int(row["clicks"] or 0) for row in rows)
     impressions = sum(int(row["impressions"] or 0) for row in rows)
     position_weight = sum(
@@ -2253,7 +2322,7 @@ def _aggregate_search(rows: list[dict[str, Any]]) -> dict[str, float]:
     }
 
 
-def _aggregate_search_groups(rows: list[dict[str, Any]], field: str) -> dict[str, dict[str, float]]:
+def _aggregate_search_groups(rows: list[dict[str, Any]], field: str) -> dict[str, dict[str, float | None]]:
     grouped: dict[str, list[dict[str, Any]]] = {}
     for row in rows:
         key = str(row.get(field) or "")
@@ -2264,7 +2333,7 @@ def _aggregate_search_groups(rows: list[dict[str, Any]], field: str) -> dict[str
 def _aggregate_traffic(rows: list[dict[str, Any]]) -> dict[str, float]:
     totals: dict[str, float] = {}
     for name in ("visits", "users", "pageviews"):
-        values = [row.get(name) for row in rows if row.get(name) is not None]
+        values = [row[name] for row in rows if row.get(name) is not None]
         if values:
             totals[name] = float(sum(int(value) for value in values))
     return totals
@@ -2538,9 +2607,14 @@ def _collect_payload(args: argparse.Namespace) -> dict[str, Any]:
             {"path": str(Path.cwd() / ".seo-observer" / "project.toml")},
         )
     config = load_project_config(config_path)
+    gsc = config.sources.get("google_search_console")
+    if gsc is not None and gsc.enabled:
+        state = gsc_storage_readiness(default_database_path(config.project.namespace), config.project.namespace)
+        if not state["ok"]:
+            return _structured_error_payload("GSC_LEGACY_REBUILD_REQUIRED", "GSC storage requires migration before collecting again; see references/gsc-migration.md.", state)
     plan = _collect_source_plan(config)
     unsupported = _collect_unsupported_sources(config)
-    missing = _collect_missing_required_inputs(plan, os.environ)
+    missing = _collect_missing_required_inputs(plan, dict(os.environ))
     if missing:
         return _structured_error_payload(
             "COLLECT_NOT_READY",
@@ -2773,7 +2847,7 @@ def _provider_audit_payload(args: argparse.Namespace) -> dict[str, Any]:
         start=str(args.start),
         end=str(args.end),
         output_dir=output_dir,
-        env=os.environ,
+        env=dict(os.environ),
         transport_factory=_JsonHttpTransport,
         collector=_provider_audit_collect_sources,
     )
@@ -2849,7 +2923,7 @@ def _competitors_discover_payload(args: argparse.Namespace) -> dict[str, Any]:
             gap_limit=int(getattr(args, "gap_limit", 100) or 100),
             allow_paid=bool(getattr(args, "allow_paid", False)),
         ),
-        env=os.environ,
+        env=dict(os.environ),
         transport_factory=lambda base_url: _JsonHttpTransport(base_url or endpoint),
     )
 
@@ -2879,8 +2953,11 @@ def _competitors_audit_payload(args: argparse.Namespace) -> dict[str, Any]:
             serp_depth=getattr(args, "serp_depth", None),
             devices=tuple(getattr(args, "device", ()) or ()),
         ),
-        env=os.environ,
+        env=dict(os.environ),
         transport_factory=lambda base_url: _JsonHttpTransport(base_url or endpoint),
+        storage=SEOStorage(
+            default_database_path(config.project.namespace), observer_home=observer_home()
+        ),
     )
 
 
@@ -2912,7 +2989,7 @@ def _competitors_research_payload(args: argparse.Namespace) -> dict[str, Any]:
             max_response_bytes=int(getattr(args, "max_response_bytes", 1_000_000) or 1_000_000),
             timeout_seconds=int(getattr(args, "timeout_seconds", 10) or 10),
         ),
-        env=os.environ,
+        env=dict(os.environ),
     )
 
 
@@ -2994,9 +3071,8 @@ def _collect_missing_required_inputs(plan: list[dict[str, Any]], env: dict[str, 
             val = env.get(str(env_var), "")
             if not val:
                 continue
-            if kind in ("credential_file_env", "token_file_env"):
-                if not Path(val).is_file():
-                    continue
+            if kind in ("credential_file_env", "token_file_env") and not Path(val).is_file():
+                continue
             has_usable_credential = True
             break
 
@@ -3104,7 +3180,7 @@ def _collect_provider_results(
                     period_end=period_end,
                 )
             )
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - record a per-source failure and keep collecting
             results.append(
                 {
                     "source": item["source"],
@@ -3186,7 +3262,7 @@ def _collect_one_provider(
         adapter = GA4Adapter(
             GA4Source(
                 property_resource=remote_id,
-                token=_ga4_access_token(fields, os.environ),
+                token=_ga4_access_token(fields, dict(os.environ)),
                 property_id=property_id,
                 timezone=config.project.timezone,
                 limit=int(fields.get("limit") or 10000),
@@ -3365,7 +3441,7 @@ def _default_ssl_context() -> ssl.SSLContext:
         import certifi
 
         return ssl.create_default_context(cafile=certifi.where())
-    except Exception:
+    except (ImportError, OSError, ValueError):
         return ssl.create_default_context()
 
 
@@ -3706,9 +3782,7 @@ def _collect_authoritative_refresh(
     coverage = str(metadata.get(coverage_key) or "")
     if coverage != "complete" or period_start != period_end:
         return False
-    if coverage_key == "dataset_coverage" and str(result.get("status") or "ok") != "ok":
-        return False
-    return True
+    return not (coverage_key == "dataset_coverage" and str(result.get("status") or "ok") != "ok")
 
 
 def _collect_aggregate_status(current: str, new: str) -> str:
@@ -4024,7 +4098,7 @@ def _optional_float(value: Any) -> float | None:
 
 
 def _utc_now() -> str:
-    return dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+    return dt.datetime.now(dt.UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
 _COVERAGE_WORST_FIRST = (
@@ -4580,8 +4654,8 @@ def _effective_instants(period_start: str, period_end: str, source_timezone: str
             {"source_timezone": source_timezone, "period_start": period_start, "period_end": period_end},
         ) from exc
     return (
-        start.astimezone(dt.timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
-        end.astimezone(dt.timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
+        start.astimezone(dt.UTC).isoformat(timespec="seconds").replace("+00:00", "Z"),
+        end.astimezone(dt.UTC).isoformat(timespec="seconds").replace("+00:00", "Z"),
     )
 
 
@@ -4785,7 +4859,7 @@ def _canonical_json(value: Any, *, indent: int | None = None) -> str:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    handler = getattr(args, "handler")
+    handler = args.handler
     return int(handler(args))
 
 

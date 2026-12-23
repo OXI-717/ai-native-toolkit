@@ -11,7 +11,6 @@ from urllib.parse import quote, urlsplit
 from seo_hub.auth import Principal, require_scope
 from seo_hub.client import HubAPI
 
-
 TEMPLATE_DIR = Path(__file__).parent / "templates"
 LABELS = {
     "observer": "SEO report", "credentials": "Data access",
@@ -119,17 +118,21 @@ def _evidence_table(entries: list[dict[str, Any]]) -> str:
         start, end = entry.get("effective_start"), entry.get("effective_end")
         if start or end:
             observed += f'<small>Period: {_esc(start or "?")} — {_esc(end or "?")}</small>'
-        coverage = entry.get("coverage") if isinstance(entry.get("coverage"), dict) else {}
+        coverage = entry.get("coverage")
+        if not isinstance(coverage, dict):
+            coverage = {}
         ratio = coverage.get("coverage")
         coverage_html = _number(ratio, percent=True)
-        if type(ratio) in (float, int) and math.isfinite(ratio) and 0 <= ratio <= 1:
+        if isinstance(ratio, (float, int)) and not isinstance(ratio, bool) and 0 <= ratio <= 1:
             coverage_html += f'<progress max="1" value="{ratio}" aria-label="Coverage"></progress>'
         if coverage.get("observed_slots") is not None and coverage.get("expected_slots") is not None:
             coverage_html += f'<small>{_number(coverage["observed_slots"])} / {_number(coverage["expected_slots"])}</small>'
         count = _number(entry.get("row_count"))
         rows.append(f'<tr><th scope="row">{name}</th><td><span class="status {tone}">{_label(quality)}</span></td>'
                     f'<td>{observed}</td><td>{coverage_html}</td><td>{count}</td></tr>')
-        owned = entry.get("owned") if isinstance(entry.get("owned"), list) else []
+        owned = entry.get("owned")
+        if not isinstance(owned, list):
+            continue
         for index, metrics in enumerate(owned):
             if not isinstance(metrics, dict):
                 continue
@@ -266,7 +269,7 @@ def _readiness(values: dict[str, bool], history: list[dict[str, Any]]) -> str:
 
 def _date(value: str) -> str:
     try:
-        instant = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        instant = datetime.fromisoformat(value)
     except ValueError:
         return _esc(value)
     zone = instant.strftime("%z")

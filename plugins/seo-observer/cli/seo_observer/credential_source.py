@@ -30,6 +30,7 @@ to run arbitrary shell from anything that loads a config.
 
 from __future__ import annotations
 
+from collections.abc import MutableMapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -87,7 +88,7 @@ def load_env_file(path: Path) -> dict[str, str]:
     return parse_dotenv(text)
 
 
-def apply_credential_source(source: CredentialSource, env: dict[str, str]) -> dict[str, Any]:
+def apply_credential_source(source: CredentialSource, env: MutableMapping[str, str]) -> dict[str, Any]:
     """Fill in variables the declared env file provides and `env` lacks.
 
     Returns a report rather than raising on a missing file: a project may
@@ -127,7 +128,7 @@ def doctor_credential_source(
     source: CredentialSource,
     *,
     required_env: list[str],
-    env: dict[str, str],
+    env: MutableMapping[str, str],
 ) -> dict[str, Any]:
     """Report the credential source and name the command for what is missing."""
 

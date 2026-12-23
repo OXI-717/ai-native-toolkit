@@ -1,6 +1,6 @@
 {
   "name": "gh-issues",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "GitHub Issues as AI session memory with context save/load",
   "author": {
     "name": "OXI-717"

@@ -56,31 +56,22 @@ def cwd_to_project_hash(cwd):
 
 
 def find_transcript(session_id, cwd):
-    """Find transcript JSONL file."""
+    """Find the exact session transcript, including sessions moved between project roots."""
+    if (not isinstance(session_id, str) or session_id == "unknown"
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}", session_id)):
+        return None
     # Try project-hash directory first
     if cwd:
         project_hash = cwd_to_project_hash(cwd)
         project_dir = CLAUDE_PROJECTS / project_hash
         candidate = project_dir / f"{session_id}.jsonl"
-        if candidate.exists():
+        if candidate.is_file() and not candidate.is_symlink():
             return candidate
 
     # Search all project dirs
     for jsonl in CLAUDE_PROJECTS.rglob(f"{session_id}.jsonl"):
-        return jsonl
-
-    # Fallback: most recent transcript in matching project dir
-    if cwd:
-        project_hash = cwd_to_project_hash(cwd)
-        project_dir = CLAUDE_PROJECTS / project_hash
-        if project_dir.exists():
-            transcripts = sorted(
-                project_dir.glob("*.jsonl"),
-                key=lambda p: p.stat().st_mtime,
-                reverse=True,
-            )
-            if transcripts:
-                return transcripts[0]
+        if jsonl.is_file() and not jsonl.is_symlink():
+            return jsonl
 
     return None
 

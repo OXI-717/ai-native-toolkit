@@ -1,17 +1,23 @@
 from __future__ import annotations
 
-import os
+import asyncio
 import hashlib
 import json
-from pathlib import Path
+import os
 import shutil
 import tempfile
-from typing import Awaitable, Callable
+from collections.abc import Awaitable, Callable
+from pathlib import Path
 
 from seo_hub.adapters.base import AdapterResult
 from seo_hub.errors import SeoHubError
-from seo_hub.run_models import ArtifactRef
+from seo_hub.run_models import ArtifactRef, EvidenceQuality
 from seo_hub.subprocesses import CommandResult, run_json_command
+
+
+def _read_shebang(binary: str) -> str:
+    with Path(binary).open(encoding="utf-8") as stream:
+        return stream.readline(4096).strip()
 
 
 class ObserverAdapterError(SeoHubError, ValueError):
@@ -72,8 +78,7 @@ class ObserverAdapter:
         if binary is None:
             return _existing_failure(command, "OBSERVER_API_UNAVAILABLE", "Installed Observer executable was not found.")
         try:
-            with Path(binary).open(encoding="utf-8") as stream:
-                shebang = stream.readline(4096).strip()
+            shebang = await asyncio.to_thread(_read_shebang, binary)
             python = Path(shebang.removeprefix("#!"))
             if not shebang.startswith("#!/") or not python.is_file() or not python.name.startswith("python"):
                 return _existing_failure(command, "OBSERVER_API_UNAVAILABLE", "Observer must have a Python console-script installation.")
@@ -167,9 +172,11 @@ def _source_status(payload: dict[str, object]) -> dict[str, object]:
     return {}
 
 
-def _quality(payload: dict[str, object], *, default: str) -> str:
-    value = payload.get("quality") or payload.get("evidence_quality")
-    return str(value) if value in {"complete", "partial", "stale", "not_comparable", "missing"} else default
+def _quality(payload: dict[str, object], *, default: EvidenceQuality) -> EvidenceQuality:
+    value = payload.get("quality", payload.get("evidence_quality", default))
+    if value in ("complete", "partial", "stale", "not_comparable", "missing"):
+        return value
+    return "missing"
 
 
 def _error(payload: dict[str, object]) -> dict[str, object]:

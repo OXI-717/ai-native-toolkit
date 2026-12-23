@@ -10,8 +10,9 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Mapping
 from datetime import date, timedelta
-from typing import Any
+from typing import Any, TypeVar
 from urllib.parse import unquote, urlsplit, urlunsplit
 
 from seo_observer.channels import (
@@ -27,7 +28,6 @@ from seo_observer.storage import (
     StorageError,
     resolve_raw_artifact_path,
 )
-
 
 GROWTH_SCHEMA_VERSION = 3
 AGGREGATE_MARKERS = frozenset({RESERVED_ALL, "__aggregate__"})
@@ -70,8 +70,9 @@ def build_growth(
     project_id: str,
     start: date,
     end: date,
-    channels: ChannelsConfig = ChannelsConfig(),
+    channels: ChannelsConfig | None = None,
 ) -> dict[str, Any]:
+    channels = channels or ChannelsConfig()
     start_s, end_s = start.isoformat(), end.isoformat()
     days = (end - start).days + 1
     pattern = brand_regex(channels.brand_terms)
@@ -111,7 +112,7 @@ def _export_path(path: str) -> str:
         return bool(
             private_segment.fullmatch(value)
             or (
-                re.fullmatch(r"[A-Za-z0-9_+=-]{%d,}" % minimum, value)
+                re.fullmatch(rf"[A-Za-z0-9_+=-]{{{minimum},}}", value)
                 and re.search(r"[A-Za-z]", value)
                 and re.search(r"[0-9]", value)
                 and not re.search(r"[A-Za-z]{2,}-[A-Za-z]{2,}", value)
@@ -306,9 +307,12 @@ def _build_search(
     return search
 
 
+_Key = TypeVar("_Key", bound=tuple[str, ...])
+
+
 def _accumulate(
-    aggs: dict[tuple[str, str], dict[str, Any]],
-    key: tuple[str, ...],
+    aggs: dict[_Key, dict[str, Any]],
+    key: _Key,
     row: dict[str, Any],
 ) -> None:
     agg = aggs.setdefault(key, {"impressions": 0, "clicks": 0, "pos_num": 0.0, "pos_den": 0})
@@ -332,8 +336,7 @@ def _noise_source(search_engine: str) -> str:
 def _landing_path(landing_page_id: str) -> str:
     """Extract the URL path from a stored ``page:`` landing identifier."""
     page = landing_page_id
-    if page.startswith("page:"):
-        page = page[len("page:"):]
+    page = page.removeprefix("page:")
     try:
         return urlsplit(page).path or "/"
     except ValueError:
@@ -452,8 +455,7 @@ def _build_traffic(
             and app_path_match(_landing_path(page), channels.app_paths)
         ):
             channel = "app"
-        if page.startswith("page:"):
-            page = page[len("page:"):]
+        page = page.removeprefix("page:")
         page = _export_url(page)
         by_channel = landing.setdefault(page, {})
         by_channel[channel] = by_channel.get(channel, 0) + int(row["visits"] or 0)
@@ -761,9 +763,7 @@ def _build_sources(
                 # request; days with incomplete current facts are not covered.
                 incomplete_days = request_incomplete_days.get(request_id, set())
                 for day in descriptor_days:
-                    if day not in all_days:
-                        covered.add(day)
-                    elif day in current_days and day not in incomplete_days:
+                    if day not in all_days or day in current_days and day not in incomplete_days:
                         covered.add(day)
                 covered.update(current_days - incomplete_days)
         # A day is fully covered only when every current fact on it comes
@@ -872,7 +872,7 @@ def derive_growth(
     previous: dict[str, Any] | None,
     history: list[dict[str, Any]],
     *,
-    extra_windows: dict[str, tuple[dict[str, Any], dict[str, Any] | None]] | None = None,
+    extra_windows: Mapping[str, tuple[dict[str, Any], dict[str, Any] | None]] | None = None,
 ) -> dict[str, Any]:
     """Return the ``derived`` block of growth_v1 for the current window."""
     derived: dict[str, Any] = {

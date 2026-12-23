@@ -86,6 +86,46 @@ When a configured source does not support device-specific requests, metadata
 sets `device_supported = false`, uses `device = "__all__"`, and records
 `unsupported_metadata.device = "provider_not_supported"`.
 
+## Yandex neuro block
+
+The neuro block — the AI-generated answer block Yandex places above organic
+results — is a separate SERP signal from the AI-answer `surface` values in
+`markets.md`: it records whether site content is pulled into the block for a
+measured keyword, and repeated slot observations give its dynamics over time.
+
+The adapter detects the block from two payload shapes:
+
+- a page-level `neuro_block` object (`{"present": ..., "sources": [{"url": ...}
+  | "url", ...]}` — `urls` is also accepted), and
+- result rows tagged with a neuro feature marker (`neuro`, `neuro_block`,
+  `neuro_answer` in `features`/`serp_features`).
+
+Slot metadata then carries:
+
+- `neuro_block_supported` — false when neither shape is exposed; in that case
+  `unsupported_metadata.neuro_block = "not_exposed_by_fixture_or_api"` is
+  recorded and the block is reported as unmeasured, never as absent;
+- `neuro_block.present` — whether the block was on the SERP;
+- `neuro_block.cited_hosts` — normalized hosts the block cites;
+- `neuro_block.owned_present` — whether any cited host matches
+  `CompetitorConfig.owned_domains`; `null` when no competitor config is
+  available or the block is present but its sources are not exposed (`false`
+  when the block is absent).
+
+Each rank observation also carries `neuro_block_cited`: `true` when its host
+is among the block's cited hosts, `false` when the block is absent or cites
+other hosts, and `null` when the block or its sources were not measured.
+
+The live Yandex collection path runs the same detector:
+`yandex_search.parse_yandex_response` carries feature markers from
+neuro-labeled response groups onto their result rows (and passes through a
+page-level `neuro_block` object when the API ships one — its JSON-level
+exposure is unconfirmed, so it is never synthesized), the provider adapter
+passes row feature labels through instead of overwriting them with `organic`,
+and the audit normalizer (`competitors.py::_normalize_serp_result_rows`)
+records `neuro_block_cited` on every persisted SERP row. A SERP that exposes
+no neuro signal stays `null` — unmeasured, not absent.
+
 ## Competitor classification
 
 Owned-domain and named-competitor classification is config-driven and auditable

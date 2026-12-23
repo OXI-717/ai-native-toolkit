@@ -4,16 +4,16 @@ import datetime as dt
 import hashlib
 import json
 import sqlite3
+from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from importlib import resources
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from seo_observer import __version__
 from seo_observer.config import ProjectConfig, observer_home
-
 
 SCHEMA_VERSION = 1
 RESERVED_ALL = "__all__"
@@ -505,8 +505,9 @@ class SEOStorage:
                 ).fetchone()
                 if legacy:
                     raise StorageError(
-                        "GSC_LEGACY_REBUILD_REQUIRED: preserve the existing database and "
-                        "recollect into a clean observer home before importing gsc-v2."
+                        "GSC_LEGACY_REBUILD_REQUIRED: preserve the existing database; "
+                        "inspect with python -m seo_observer.gsc_migration and follow "
+                        "references/gsc-migration.md before importing gsc-v2."
                     )
             _insert_run(con, run)
             _insert_request(con, request)
@@ -1226,7 +1227,9 @@ def _insert_search_observation(
             "content_hash": content_hash,
         },
     )
-    new_fact_id = int(cursor.lastrowid)
+    new_fact_id = cursor.lastrowid
+    if new_fact_id is None:
+        raise StorageError("Missing inserted fact identifier")
     if supersedes_fact_id is not None:
         con.execute(
             """
@@ -1300,7 +1303,9 @@ def _insert_traffic_metric(con: sqlite3.Connection, obs: TrafficMetricObservatio
             "supersedes_fact_id": supersedes_fact_id,
         },
     )
-    new_fact_id = int(cursor.lastrowid)
+    new_fact_id = cursor.lastrowid
+    if new_fact_id is None:
+        raise StorageError("Missing inserted fact identifier")
     if supersedes_fact_id is not None:
         con.execute(
             """
@@ -1376,7 +1381,9 @@ def _insert_outcome_metric(con: sqlite3.Connection, obs: OutcomeMetricObservatio
             "supersedes_fact_id": supersedes_fact_id,
         },
     )
-    new_fact_id = int(cursor.lastrowid)
+    new_fact_id = cursor.lastrowid
+    if new_fact_id is None:
+        raise StorageError("Missing inserted fact identifier")
     if supersedes_fact_id is not None:
         con.execute(
             """
@@ -1599,7 +1606,9 @@ def _insert_crawl_page(con: sqlite3.Connection, obs: CrawlPageObservation) -> No
             "content_hash": content_hash,
         },
     )
-    new_fact_id = int(cursor.lastrowid)
+    new_fact_id = cursor.lastrowid
+    if new_fact_id is None:
+        raise StorageError("Missing inserted fact identifier")
     if supersedes_fact_id is not None:
         con.execute(
             """
@@ -1647,8 +1656,8 @@ def _outcome_day_instants(start: str, end: str, source_timezone: str) -> tuple[s
     except (ValueError, ZoneInfoNotFoundError):
         return f"{start}T00:00:00Z", f"{end}T23:59:59Z"
     return (
-        begin.astimezone(dt.timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
-        finish.astimezone(dt.timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
+        begin.astimezone(dt.UTC).isoformat(timespec="seconds").replace("+00:00", "Z"),
+        finish.astimezone(dt.UTC).isoformat(timespec="seconds").replace("+00:00", "Z"),
     )
 
 

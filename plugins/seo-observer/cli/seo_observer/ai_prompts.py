@@ -7,8 +7,9 @@ import hashlib
 import io
 import json
 import re
+from collections.abc import Callable, Iterable
 from pathlib import Path
-from typing import Any, Callable, Iterable
+from typing import Any
 
 from seo_observer.config import KeywordSet, ProjectConfig, observer_home
 from seo_observer.storage import default_database_path
@@ -198,7 +199,7 @@ def is_branded_text(text: str, brand_names: list[str]) -> bool:
 
 
 def _make_prompt_id(cohort: str, control: str, text: str) -> str:
-    digest = hashlib.sha256(f"{cohort}:{control}:{text}".encode("utf-8")).hexdigest()[:12]
+    digest = hashlib.sha256(f"{cohort}:{control}:{text}".encode()).hexdigest()[:12]
     prefix = "p-brand" if cohort == "branded_control" else "p-disc"
     return f"{prefix}-{digest}"
 
@@ -558,8 +559,7 @@ def discover_brand_names(config: ProjectConfig, explicit_brands: Iterable[str] =
     if config.competitors and config.competitors.owned_domains:
         for pattern in config.competitors.owned_domains:
             dom = pattern.split(":")[0]
-            if dom.startswith("*."):
-                dom = dom[2:]
+            dom = dom.removeprefix("*.")
             if dom.lower().startswith("www."):
                 dom = dom[4:]
             clean = dom.split(".")[0]
@@ -577,8 +577,8 @@ def discover_brand_names(config: ProjectConfig, explicit_brands: Iterable[str] =
             clean_host = host.split(".")[0]
             if clean_host and clean_host not in {"example", "test", "localhost"}:
                 brands.append(clean_host)
-        except Exception:
-            pass
+        except (ValueError, AttributeError, TypeError):
+            continue
 
     return normalize_brand_names(brands)
 
@@ -638,12 +638,11 @@ def build_ai_prompts_payload(
                     "details": {"keyword_set_id": keyword_set_id},
                 },
             }
+    elif not collected_keywords and not from_gsc and not from_wordstat and config.keyword_sets:
+        selected_kw_set = config.keyword_sets[0]
+
+    if selected_kw_set is not None:
         collected_keywords.extend(load_keywords_from_file(selected_kw_set.path))
-    elif not collected_keywords and not from_gsc and not from_wordstat:
-        # Default to the first configured keyword set if available
-        if config.keyword_sets:
-            selected_kw_set = config.keyword_sets[0]
-            collected_keywords.extend(load_keywords_from_file(selected_kw_set.path))
 
     if from_gsc:
         collected_keywords.extend(load_keywords_from_gsc(config.project.namespace, home))
@@ -690,7 +689,7 @@ def build_ai_prompts_payload(
     prompt_dicts = [p.to_dict() for p in prompts]
     prompt_hash = compute_prompt_set_hash(prompt_dicts)
 
-    now_iso = created_at or dt.datetime.now(dt.timezone.utc).isoformat()
+    now_iso = created_at or dt.datetime.now(dt.UTC).isoformat()
     primary_property = config.properties[0].id if config.properties else "main"
 
     discovery_count = sum(1 for p in prompts if p.discovery_eligible)

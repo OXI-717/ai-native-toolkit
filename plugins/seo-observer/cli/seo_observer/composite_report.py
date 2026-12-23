@@ -9,8 +9,8 @@ from pathlib import Path
 from typing import Any
 
 from seo_observer import __version__
+from seo_observer.artifact_schemas import matches_artifact_schema
 from seo_observer.report_rendering import write_polished_report_artifacts
-
 
 # These patterns identify credential values, rather than only their surrounding
 # field names. They intentionally cover the credential formats this report can
@@ -73,13 +73,13 @@ def build_composite_report(options: CompositeReportOptions) -> dict[str, Any]:
     research = _read_required_artifact(
         "research",
         options.research_artifact,
-        validator=lambda value: value.get("schema") == "seo-observer.research_extract.v1",
+        validator=lambda value: matches_artifact_schema(value.get("schema"), "seo-observer.research_extract.v1"),
         expected_schema="seo-observer.research_extract.v1",
     )
     content = _read_required_artifact(
         "content",
         options.content_artifact,
-        validator=lambda value: value.get("schema") == "seo-observer.content_extract.v1",
+        validator=lambda value: matches_artifact_schema(value.get("schema"), "seo-observer.content_extract.v1"),
         expected_schema="seo-observer.content_extract.v1",
     )
     serp = _read_optional_artifact(
@@ -286,7 +286,7 @@ def _read_optional_artifact(artifact: str, path: Path | None, *, expected_schema
     if path is None:
         return None
     value = _read_json_object(artifact, path, expected_schema=expected_schema)
-    if value.get("schema") != expected_schema:
+    if not matches_artifact_schema(value.get("schema"), expected_schema):
         raise CompositeArtifactError(
             artifact=artifact,
             path=path,
@@ -324,7 +324,7 @@ def _read_json_object(artifact: str, path: Path, *, expected_schema: str | int |
 
 
 def _provider_summary(provider: dict[str, Any]) -> dict[str, Any]:
-    sources = provider.get("sources") if isinstance(provider.get("sources"), dict) else {}
+    sources = provider["sources"] if isinstance(provider.get("sources"), dict) else {}
     source_rows = []
     for name, source in sorted(sources.items()):
         if not isinstance(source, dict):
@@ -348,7 +348,7 @@ def _provider_summary(provider: dict[str, Any]) -> dict[str, Any]:
 
 
 def _research_summary(research: dict[str, Any]) -> dict[str, Any]:
-    rows = research.get("research_rows") if isinstance(research.get("research_rows"), list) else []
+    rows = research["research_rows"] if isinstance(research.get("research_rows"), list) else []
     safe_rows = []
     for row in rows[:10]:
         if not isinstance(row, dict):
@@ -361,7 +361,7 @@ def _research_summary(research: dict[str, Any]) -> dict[str, Any]:
                 "score": _safe_number(row.get("score")),
             }
         )
-    quality_summary = research.get("quality_summary") if isinstance(research.get("quality_summary"), dict) else {}
+    quality_summary = research["quality_summary"] if isinstance(research.get("quality_summary"), dict) else {}
     return {
         "keyword_set_id": _safe_text(research.get("keyword_set_id") or ""),
         "keyword_set_hash": _safe_text(research.get("keyword_set_hash") or ""),
@@ -372,12 +372,12 @@ def _research_summary(research: dict[str, Any]) -> dict[str, Any]:
 
 
 def _content_summary(content: dict[str, Any]) -> dict[str, Any]:
-    pages = content.get("page_extracts") if isinstance(content.get("page_extracts"), list) else []
+    pages = content["page_extracts"] if isinstance(content.get("page_extracts"), list) else []
     safe_pages = []
     for page in pages[:10]:
         if not isinstance(page, dict):
             continue
-        headings = page.get("headings") if isinstance(page.get("headings"), list) else []
+        headings = page["headings"] if isinstance(page.get("headings"), list) else []
         safe_pages.append(
             {
                 "title": _safe_text(page.get("title") or ""),
@@ -390,7 +390,7 @@ def _content_summary(content: dict[str, Any]) -> dict[str, Any]:
                 "excerpt": _safe_text(page.get("text_excerpt") or "")[:500],
             }
         )
-    quality_summary = content.get("quality_summary") if isinstance(content.get("quality_summary"), dict) else {}
+    quality_summary = content["quality_summary"] if isinstance(content.get("quality_summary"), dict) else {}
     return {
         "keyword_set_id": _safe_text(content.get("keyword_set_id") or ""),
         "keyword_set_hash": _safe_text(content.get("keyword_set_hash") or ""),
@@ -403,8 +403,8 @@ def _content_summary(content: dict[str, Any]) -> dict[str, Any]:
 def _serp_summary(serp: dict[str, Any] | None) -> dict[str, Any]:
     if serp is None:
         return {"present": False, "row_count": 0, "coverage": None, "protocol_hashes": [], "rows": [], "display_rows": []}
-    rows = serp.get("serp_rows") if isinstance(serp.get("serp_rows"), list) else []
-    coverage = serp.get("coverage") if isinstance(serp.get("coverage"), dict) else {}
+    rows = serp["serp_rows"] if isinstance(serp.get("serp_rows"), list) else []
+    coverage = serp["coverage"] if isinstance(serp.get("coverage"), dict) else {}
     summary = {
         "present": True,
         "keyword_set_id": _safe_text(serp.get("keyword_set_id") or ""),
@@ -442,13 +442,13 @@ def _serp_summary(serp: dict[str, Any] | None) -> dict[str, Any]:
 def _metrics_summary(metrics: dict[str, Any] | None) -> dict[str, Any]:
     if metrics is None:
         return {"present": False}
-    baseline = metrics.get("baseline") if isinstance(metrics.get("baseline"), dict) else {}
+    baseline = metrics["baseline"] if isinstance(metrics.get("baseline"), dict) else {}
     return {
         "present": True,
         "keyword_set_id": _safe_text(metrics.get("keyword_set_id") or ""),
         "keyword_set_hash": _safe_text(metrics.get("keyword_set_hash") or ""),
         "protocol_hashes": [_safe_text(item) for item in (metrics.get("protocol_hashes") or []) if item],
-        "coverage": _safe_number((metrics.get("coverage") if isinstance(metrics.get("coverage"), dict) else {}).get("weighted_coverage")),
+        "coverage": _safe_number((metrics["coverage"] if isinstance(metrics.get("coverage"), dict) else {}).get("weighted_coverage")),
         "comparability": _safe_text(metrics.get("comparability") or ""),
         "conclusion_status": _safe_text(metrics.get("conclusion_status") or ""),
         "baseline": _safe_mapping(baseline),
@@ -460,8 +460,8 @@ def _metrics_summary(metrics: dict[str, Any] | None) -> dict[str, Any]:
 
 
 def _market_scope_summary(provider: dict[str, Any]) -> dict[str, Any]:
-    raw_scope = provider.get("market_scope") if isinstance(provider.get("market_scope"), dict) else {}
-    raw_markets = raw_scope.get("markets") if isinstance(raw_scope.get("markets"), list) else []
+    raw_scope = provider["market_scope"] if isinstance(provider.get("market_scope"), dict) else {}
+    raw_markets = raw_scope["markets"] if isinstance(raw_scope.get("markets"), list) else []
     markets = []
     for item in raw_markets:
         if not isinstance(item, dict):
@@ -837,9 +837,9 @@ def _trend_findings(metrics: dict[str, Any]) -> list[dict[str, Any]]:
     rows = [("Competitor", row) for row in metrics.get("competitors") or []]
     rows.extend(("Owned", row) for row in metrics.get("owned") or [])
     output: list[dict[str, Any]] = []
-    movements = metrics.get("movements") if isinstance(metrics.get("movements"), dict) else {}
+    movements = metrics["movements"] if isinstance(metrics.get("movements"), dict) else {}
     deltas = [
-        (label, row, movements.get(row.get("competitor_id") or ""))
+        (label, row, movements[row.get("competitor_id") or ""])
         for label, row in rows
         if isinstance(movements.get(row.get("competitor_id") or ""), dict)
         and _safe_number(movements[row.get("competitor_id") or ""].get("movement")) is not None
@@ -967,7 +967,7 @@ def _serp_row_matches_metric(row: dict[str, Any], metric_id: str) -> bool:
 
 
 def _has_comparable_baseline(metrics: dict[str, Any]) -> bool:
-    baseline = metrics.get("baseline") if isinstance(metrics.get("baseline"), dict) else {}
+    baseline = metrics["baseline"] if isinstance(metrics.get("baseline"), dict) else {}
     return metrics.get("comparability") == "comparable" and bool(baseline.get("source")) and baseline.get("reason") in {None, "", "comparable"}
 
 
@@ -1002,7 +1002,7 @@ def _successful_content_page(page: dict[str, Any]) -> bool:
 
 
 def _provider_finding_count(source: dict[str, Any]) -> int:
-    diagnostics = source.get("diagnostics") if isinstance(source.get("diagnostics"), dict) else {}
+    diagnostics = source["diagnostics"] if isinstance(source.get("diagnostics"), dict) else {}
     present = diagnostics.get("present")
     return len(present) if isinstance(present, list) else 0
 
@@ -1018,9 +1018,9 @@ def _provider_property_blocks(source: dict[str, Any]) -> list[dict[str, Any]]:
 def _safe_query_rows(blocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
     output = []
     for block in blocks:
-        analytics = block.get("search_analytics") if isinstance(block.get("search_analytics"), dict) else {}
-        queries = analytics.get("queries") if isinstance(analytics.get("queries"), dict) else {}
-        rows = queries.get("rows") if isinstance(queries.get("rows"), list) else []
+        analytics = block["search_analytics"] if isinstance(block.get("search_analytics"), dict) else {}
+        queries = analytics["queries"] if isinstance(analytics.get("queries"), dict) else {}
+        rows = queries["rows"] if isinstance(queries.get("rows"), list) else []
         for row in rows:
             if not isinstance(row, dict):
                 continue
@@ -1038,9 +1038,9 @@ def _safe_query_rows(blocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def _safe_page_rows(blocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
     output = []
     for block in blocks:
-        analytics = block.get("search_analytics") if isinstance(block.get("search_analytics"), dict) else {}
-        pages = analytics.get("pages") if isinstance(analytics.get("pages"), dict) else {}
-        rows = pages.get("rows") if isinstance(pages.get("rows"), list) else []
+        analytics = block["search_analytics"] if isinstance(block.get("search_analytics"), dict) else {}
+        pages = analytics["pages"] if isinstance(analytics.get("pages"), dict) else {}
+        rows = pages["rows"] if isinstance(pages.get("rows"), list) else []
         for row in rows:
             if not isinstance(row, dict):
                 continue
@@ -1265,14 +1265,10 @@ def _is_finding_out_of_scope(finding: dict[str, Any], extract: dict[str, Any]) -
     if not serp_engine and serp.get("present"):
         serp_engine = "google"
 
-    if "google_worldwide_serp_competitor_lens" in all_out_of_scope:
-        if claim_type in {"rank", "sov", "trend"} and serp_engine == "google":
-            return True
-    if "default_ru_yandex_competitor_lens" in all_out_of_scope:
-        if claim_type in {"rank", "sov", "trend"} and serp_engine == "yandex":
-            return True
-
-    return False
+    if ("google_worldwide_serp_competitor_lens" in all_out_of_scope
+            and claim_type in {"rank", "sov", "trend"} and serp_engine == "google"):
+        return True
+    return bool("default_ru_yandex_competitor_lens" in all_out_of_scope and claim_type in {"rank", "sov", "trend"} and serp_engine == "yandex")
 
 
 def _prioritized_findings(extract: dict[str, Any]) -> list[dict[str, Any]]:
@@ -1744,7 +1740,7 @@ def _overall_quality(values: list[str]) -> str:
 
 
 def _subtitle(extract: dict[str, Any]) -> str:
-    period = extract.get("period") if isinstance(extract.get("period"), dict) else {}
+    period = extract["period"] if isinstance(extract.get("period"), dict) else {}
     start = period.get("start") or "?"
     end = period.get("end") or "?"
     return f"Local evidence assembly. Period: {start} - {end}."
@@ -1796,4 +1792,4 @@ def _sha256_text(value: str) -> str:
 
 
 def _utc_now() -> str:
-    return dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+    return dt.datetime.now(dt.UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")

@@ -58,3 +58,32 @@ Carry quality states from CLI/artifact metadata into the answer:
 
 When any state blocks a conclusion, state the block explicitly and do not fill
 gaps with estimates.
+
+## Immutable Sources
+
+The evidence skills of this toolkit share one contract: sources are immutable,
+addressed by SHA-256, deduplicated, and listed in an atomically replaced
+manifest.
+
+- **CLI evidence.** The `raw/` artifacts behind `raw_artifacts.sha256` are this
+  skill's immutable sources. Cite the path and hash the CLI emitted. Do not hash,
+  re-normalize or rewrite raw artifacts in the prompt; the CLI owns that.
+- **Agent-side material** that is not a CLI artifact (an owner or client note,
+  a pasted export, a page read while interpreting) goes into
+  `<report-dir>/sources/` through the vendored deterministic store:
+
+  ```bash
+  python3 "$PLUGIN_ROOT/scripts/source_store.py" ingest <file> \
+    --source-id <stable-id> --kind <stakeholder|document> --sources-dir <report-dir>/sources --json
+  ```
+
+  Identical bytes deduplicate. Reusing a source id for different bytes is refused
+  (exit 2), and so is empty or unreadable input. `sources/manifest.json` lists
+  every stored source; `snapshot` returns the manifest plus every source path.
+
+## Read Errors Are Never Zero
+
+A read error, timeout, provider error, empty export or `NOT_IMPLEMENTED` status
+is never zero, never "no change" and never "no issues". Report it as
+`missing`/`partial` with the CLI reason. Agent-side failures are recorded with
+`source_store.py record-unavailable --reason <what failed>`.

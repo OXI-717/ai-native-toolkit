@@ -138,6 +138,40 @@ there.
 
 The distinction matters for interpreting share of visibility.
 
+## RU AI surfaces
+
+The GEO-evidence contour for Russia covers AI-answer surfaces that Elmo and
+DataForSEO do not reach: the dominant search engine is Yandex and the common
+AI chat is DeepSeek, while DataForSEO has no RU locations at all (see above).
+
+Canonical `surface` values (normalized by `normalize_surface`; vendor spellings
+like `Alice`, `neuro`, `алиса` fold into the canonical token):
+
+- `deepseek` — DeepSeek chat answers;
+- `yandex_alice` — Алиса (Yandex assistant AI answers);
+- `yandex_neuro` — Нейро / нейро-поиск Яндекса (AI answers inside Yandex
+  search).
+
+As of 2026-09-15, ГЕОранк is `manual-import`. Its public site lists DeepSeek
+and ЯндексGPT among covered models, but no API/export contract is confirmed,
+and neither Алиса nor the Яндекс neuro
+block is confirmed as a surface. So AI-answer evidence for these surfaces
+arrives as imported envelopes; no own multi-account answer collector is built.
+Such envelopes use the canonical provider token `manual` (same v1 envelope
+contract as Elmo): the storage gate accepts `elmo` and `manual`, and the
+receipt preserves the envelope provider instead of relabeling it as Elmo.
+The separate SERP-side signal — own content appearing in the Yandex neuro
+block — rides on the Yandex Search API SERP adapter (see `serp.md`); providers
+that do not expose the block report it as unsupported, never as absent.
+
+Semantics in the import model:
+
+- `surfaces` lists every surface a receipt covers (declared plus observed);
+- `surface_states` marks a declared surface with no executed evidence as
+  `missing` — it stays in the report instead of disappearing;
+- comparing periods whose covered surface sets differ is `not_comparable`
+  (importer `expected_surfaces`) / `protocol_mismatch` (action evaluator).
+
 ## Yandex Search API authorization
 
 The token is a Yandex Cloud **Api-Key** (`AQVN…`), sent as `Authorization:

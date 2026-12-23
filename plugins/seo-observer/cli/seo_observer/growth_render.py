@@ -7,14 +7,12 @@ brief is plain Markdown without Telegram HTML tags.
 
 from __future__ import annotations
 
-import html
 import heapq
+import html
 from datetime import datetime
 from typing import Any
 
-from seo_observer.growth import _fully_covered, _kpi_source_sets
 from seo_observer.money import currency_symbol, format_minor
-
 
 _KPI_ORDER = (
     "nonbrand_impressions",
@@ -23,7 +21,6 @@ _KPI_ORDER = (
     "registrations",
     "payments",
     "revenue_minor",
-    "visit_to_signup",
 )
 _TREND_METRIC = "organic_visits"
 _TOP_QUERIES = 10
@@ -42,6 +39,7 @@ _STRINGS = {
         "no_data": "нет данных",
         "excluded_noise": "исключено как шум: {visits} визитов",
         "mixpanel_sample": "по Mixpanel, выборка {n} из {m}",
+        "mixpanel_sample_only": "по Mixpanel, выборка {n}",
         "by_registration_channel": "по каналу регистрации",
         "estimate": "оценка",
         "banner_not_live": "Не все обязательные источники живые: {sources}",
@@ -90,9 +88,25 @@ _STRINGS = {
         "brief_nonbrand": "Небренд: {imp} показов, {clk} кликов ({delta})",
         "brief_brand": "Бренд: {imp} показов, {clk} кликов",
         "brief_organic": "Органика: {visits} визитов",
-        "brief_registrations": "Регистрации: {count} ({sample})",
+        "brief_registrations": "Регистрации: {count} по базе (каналы: {sample})",
         "brief_payments": "Оплаты: {count}, выручка: {revenue}",
         "brief_visit_to_signup": "Визит → регистрация: {value}{estimate}",
+        "brief_population_note": "Регистрации, оплаты и визиты отражают разные группы. Сквозная конверсия по ним не рассчитывается.",
+        "brief_required_coverage": "Покрытие обязательных источников: {covered} из {days} дней",
+        "brief_source_ga4": "Google Analytics",
+        "brief_source_google_search_console": "Google",
+        "brief_source_yandex_webmaster": "Яндекс",
+        "brief_source_mixpanel": "Mixpanel",
+        "brief_source_outcome_auth": "База: регистрации",
+        "brief_source_outcome_pay": "База: оплаты",
+        "brief_source_serp": "Выдача",
+        "brief_source_competitor_discovery": "Поиск конкурентов",
+        "brief_source_competitor_research": "Исследование конкурентов",
+        "brief_state_live": "работает",
+        "brief_state_partial": "данные неполные",
+        "brief_state_stale": "данные устарели",
+        "brief_state_missing": "нет данных",
+        "brief_state_unsupported": "не поддерживается",
         "brief_panel": "Панель: {url}",
         "brief_no_data": "нет данных",
         "unsupported_currency": "валюта не поддерживается ({currency})",
@@ -222,6 +236,7 @@ _STRINGS = {
         "no_data": "no data",
         "excluded_noise": "excluded as noise: {visits} visits",
         "mixpanel_sample": "per Mixpanel, sample {n} of {m}",
+        "mixpanel_sample_only": "per Mixpanel, sample {n}",
         "by_registration_channel": "by registration channel",
         "estimate": "estimate",
         "banner_not_live": "Some required sources are not live: {sources}",
@@ -270,9 +285,25 @@ _STRINGS = {
         "brief_nonbrand": "Non-brand: {imp} impressions, {clk} clicks ({delta})",
         "brief_brand": "Brand: {imp} impressions, {clk} clicks",
         "brief_organic": "Organic: {visits} visits",
-        "brief_registrations": "Registrations: {count} ({sample})",
+        "brief_registrations": "Registrations: {count} from the database (channels: {sample})",
         "brief_payments": "Payments: {count}, revenue: {revenue}",
         "brief_visit_to_signup": "Visit → signup: {value}{estimate}",
+        "brief_population_note": "Registrations, payments and visits describe separate populations. They do not establish an end-to-end conversion rate.",
+        "brief_required_coverage": "Required-source coverage: {covered} of {days} days",
+        "brief_source_ga4": "Google Analytics",
+        "brief_source_google_search_console": "Google",
+        "brief_source_yandex_webmaster": "Yandex",
+        "brief_source_mixpanel": "Mixpanel",
+        "brief_source_outcome_auth": "Database: registrations",
+        "brief_source_outcome_pay": "Database: payments",
+        "brief_source_serp": "Search results",
+        "brief_source_competitor_discovery": "Competitor discovery",
+        "brief_source_competitor_research": "Competitor research",
+        "brief_state_live": "live",
+        "brief_state_partial": "partial data",
+        "brief_state_stale": "stale data",
+        "brief_state_missing": "no data",
+        "brief_state_unsupported": "unsupported",
         "brief_panel": "Panel: {url}",
         "brief_no_data": "no data",
         "unsupported_currency": "unsupported currency ({currency})",
@@ -431,8 +462,8 @@ def _esc(value: Any) -> str:
     return html.escape(str(value), quote=True)
 
 
-def _fmt_int(value: int | float) -> str:
-    return f"{int(round(value)):,}".replace(",", " ")
+def _fmt_int(value: float) -> str:
+    return f"{round(value):,}".replace(",", " ")
 
 
 def _fmt_pct(value: float, s: dict[str, str]) -> str:
@@ -446,14 +477,14 @@ def _fmt_delta(value: float | None, s: dict[str, str]) -> str:
     return f"{sign}{value:.1f}%".replace(".", s["decimal_separator"])
 
 
-def _fmt_abs_change(name: str, diff: int | float, kpi: dict[str, Any], s: dict[str, str]) -> str:
+def _fmt_abs_change(name: str, diff: float, kpi: dict[str, Any], s: dict[str, str]) -> str:
     sign = "+" if diff > 0 else ""
     if name == "revenue_minor":
         currency = kpi.get("currency") or kpi.get("previous_currency")
         amount = format_minor(diff, currency, decimal_separator=s["decimal_separator"])
         if amount is None:
             return _esc(s["unsupported_currency"].format(currency=currency or "—"))
-        unit = currency_symbol(currency) if s["decimal_separator"] == "," else currency
+        unit = currency_symbol(currency or "") if s["decimal_separator"] == "," else currency
         return s["revenue_currency"].format(amount=sign + amount, currency=_esc(unit))
     if name == "visit_to_signup":
         amount = f"{sign}{diff * 100:.1f}".replace(".", s["decimal_separator"])
@@ -488,7 +519,7 @@ def _fmt_ts(value: Any) -> str:
     """ISO timestamp -> ``YYYY-MM-DD HH:MM <zone>``; raw text on parse failure."""
     text = str(value or "")
     try:
-        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        dt = datetime.fromisoformat(text)
     except ValueError:
         return text
     return f"{dt:%Y-%m-%d %H:%M} {dt.tzname() or 'UTC'}"
@@ -511,7 +542,7 @@ def _fmt_kpi(name: str, kpi: dict[str, Any], s: dict[str, str]) -> str:
         amount = format_minor(value, currency, decimal_separator=s["decimal_separator"])
         if amount is None:
             return _esc(s["unsupported_currency"].format(currency=currency or "—"))
-        unit = currency_symbol(currency) if s["decimal_separator"] == "," else currency
+        unit = currency_symbol(currency or "") if s["decimal_separator"] == "," else currency
         return s["revenue_currency"].format(amount=amount, currency=_esc(unit))
     if isinstance(value, float):
         return _fmt_int(value)
@@ -528,6 +559,7 @@ def _signup_channel_split(derived: dict[str, Any]) -> tuple[dict[str, int], int 
 _SEARCH_FACT_SOURCES = ("google_search_console", "yandex_webmaster")
 _TRAFFIC_FACT_SOURCES = ("ga4", "yandex_metrica")
 _EVENT_FACT_SOURCES = ("mixpanel",)
+_REGISTRATION_FACT_SOURCES = ("outcome_auth",)
 
 
 def _fact_source_available(growth: dict[str, Any], names: tuple[str, ...]) -> bool:
@@ -570,8 +602,8 @@ def svg_line_chart(
         return x, y
 
     parts = [
-        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" '
-        f'width="{width}" height="{height}" role="img">'
+        (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" '
+        f'width="{width}" height="{height}" role="img">')
     ]
     if values:
         parts.append(
@@ -596,7 +628,10 @@ def svg_line_chart(
             continue
         commands = []
         for index in run:
-            x, y = point(index, float(series[index][1]))
+            value = series[index][1]
+            if value is None:
+                continue
+            x, y = point(index, float(value))
             commands.append(f"{'M' if not commands else 'L'}{x:.1f},{y:.1f}")
         parts.append(
             f'<path d="{"".join(commands)}" fill="none" stroke="#2563eb" '
@@ -735,12 +770,12 @@ def _kpi_table(growth: dict[str, Any], s: dict[str, str]) -> str:
             formatted = str(through)
         through_notes.append(
             s["search_data_through"].format(
-                source=_esc(source), date=_esc(formatted)
+                source=_esc(_label(s, "brief_source", source)), date=_esc(formatted)
             )
         )
     if through_notes:
         table += f'<p class="caption">{"; ".join(through_notes)}</p>'
-    return table
+    return table + f'<p class="caption">{_esc(s["brief_population_note"])}</p>'
 
 
 def _what_changed_list(growth: dict[str, Any], s: dict[str, str]) -> str:
@@ -886,7 +921,7 @@ def _search_section(growth: dict[str, Any], s: dict[str, str]) -> str:
         else:
             cells = f'<td class="num">{_esc(s["no_data"])}</td>' * 4
         summary_rows.append(
-            f"<tr><td>{_esc(source)}</td>{cells}</tr>"
+            f"<tr><td>{_esc(_label(s, 'brief_source', source))}</td>{cells}</tr>"
         )
     summary_table = (
         "<table><thead><tr>"
@@ -914,7 +949,7 @@ def _search_section(growth: dict[str, Any], s: dict[str, str]) -> str:
         query_rows.append(
             "<tr>"
             f"<td>{_esc(q.get('query'))}{tag}</td>"
-            f"<td>{_esc(source)}</td>"
+            f"<td>{_esc(_label(s, 'brief_source', source))}</td>"
             f'<td class="num">{_fmt_int(int(q.get("impressions") or 0))}</td>'
             f'<td class="num">{_fmt_int(int(q.get("clicks") or 0))}</td>'
             f'<td class="num">{pos_text}</td>'
@@ -1013,8 +1048,8 @@ def _data_section(growth: dict[str, Any], s: dict[str, str]) -> str:
         entry = growth["sources"][name]
         rows.append(
             "<tr>"
-            f"<td>{_esc(name)}</td>"
-            f"<td>{_esc(entry.get('state'))}</td>"
+            f"<td>{_esc(_label(s, 'brief_source', name))}</td>"
+            f"<td>{_esc(_label(s, 'brief_state', entry.get('state') or 'missing'))}</td>"
             f"<td>{_esc(s['yes']) if entry.get('required') else _esc(s['no'])}</td>"
             f"<td>{_esc(_fmt_ts(entry.get('collected_at'))) if entry.get('collected_at') else _esc(s['no_data'])}</td>"
             f"<td>{_esc(entry.get('timezone')) if entry.get('timezone') else _esc(s['no_data'])}</td>"
@@ -1113,10 +1148,25 @@ def render_brief(
         s=s,
     )
     signups, sample_of = _signup_channel_split(derived)
-    sample = s["mixpanel_sample"].format(
-        n=_fmt_int(sum(signups.values())) if mixpanel_available else s["brief_no_data"],
-        m=_fmt_int(sample_of) if sample_of is not None else s["brief_no_data"],
+    # The KPI pools every server source: a payments-only window yields 0
+    # registrations nobody measured, and missing payments drop a measured zero.
+    # ``sample_of`` is the raw server registration count, so it fills the latter.
+    registrations_measured = bool(_kpi_raw(growth, "registrations")) or (
+        _fact_source_available(growth, _REGISTRATION_FACT_SOURCES)
     )
+    registrations_text = s["brief_no_data"]
+    if registrations_measured:
+        registrations_text = _brief_value(growth, "registrations", s)
+        if _kpi_raw(growth, "registrations") is None and sample_of is not None:
+            registrations_text = _fmt_int(sample_of)
+    if not mixpanel_available:
+        sample = s["brief_no_data"]
+    elif registrations_measured and sample_of is not None:
+        sample = s["mixpanel_sample"].format(
+            n=_fmt_int(sum(signups.values())), m=_fmt_int(sample_of)
+        )
+    else:
+        sample = s["mixpanel_sample_only"].format(n=_fmt_int(sum(signups.values())))
     lines = [
         s["brief_header"].format(
             start=window.get("start", ""), end=window.get("end", "")
@@ -1132,20 +1182,13 @@ def render_brief(
         ),
         s["brief_organic"].format(visits=_brief_value(growth, "organic_visits", s)),
         s["brief_registrations"].format(
-            count=_brief_value(growth, "registrations", s), sample=sample
+            count=registrations_text, sample=sample
         ),
         s["brief_payments"].format(
             count=_brief_value(growth, "payments", s),
             revenue=_brief_value(growth, "revenue_minor", s),
         ),
-        s["brief_visit_to_signup"].format(
-            value=_brief_value(growth, "visit_to_signup", s),
-            estimate=(
-                f" ({s['estimate']})"
-                if (kpis.get("visit_to_signup") or {}).get("estimate")
-                else ""
-            ),
-        ),
+        s["brief_population_note"],
     ]
     for item in (derived.get("what_changed") or [])[:2]:
         kind = _label(s, "kind", item.get("kind"))
@@ -1165,19 +1208,17 @@ def render_brief(
         status_text = s["sources_all_live"]
     elif sources:
         status_text = ", ".join(
-            f"{name}={entry.get('state') or '?'}"
+            f"{_label(s, 'brief_source', name)}: {_label(s, 'brief_state', entry.get('state') or 'missing')}"
             for name, entry in sorted(sources.items())
         )
     else:
         status_text = s["brief_no_data"]
     lines.append(s["brief_sources"].format(status=status_text))
-    covered_min = (
-        min(int(entry.get("days_covered") or 0) for entry in sources.values())
-        if sources
-        else 0
-    )
+    required_sources = [entry for entry in sources.values() if entry.get("required")]
+    coverage_sources = required_sources or list(sources.values())
+    covered_min = min((int(entry.get("days_covered") or 0) for entry in coverage_sources), default=0)
     lines.append(
-        s["brief_coverage"].format(
+        s["brief_required_coverage" if required_sources else "brief_coverage"].format(
             covered=covered_min, days=window.get("days") or 0
         )
     )

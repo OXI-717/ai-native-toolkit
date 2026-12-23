@@ -5,7 +5,6 @@ rates: currencies are never converted into one another here.
 """
 from decimal import Decimal, localcontext
 
-
 CURRENCY_EXPONENTS = {
     "RUB": 2,
     "USD": 2,
@@ -23,7 +22,7 @@ def currency_symbol(currency: str) -> str:
 
 
 def format_minor(
-    value: int | float | Decimal,
+    value: float | Decimal,
     currency: str | None,
     *,
     decimal_separator: str = ".",
@@ -34,6 +33,8 @@ def format_minor(
     Legacy reports retain fixed native precision. Compact cards omit the
     decimal suffix only for integral major amounts. None means unsupported.
     """
+    if currency is None:
+        return None
     exponent = CURRENCY_EXPONENTS.get(currency)
     if exponent is None:
         return None

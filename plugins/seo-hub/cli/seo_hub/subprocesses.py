@@ -4,8 +4,9 @@ import asyncio
 import json
 import os
 import signal
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Mapping, Sequence
+from typing import Any
 
 from seo_hub.errors import SeoHubError
 
@@ -64,7 +65,7 @@ async def _terminate_process_group(proc: asyncio.subprocess.Process, pgid: int) 
         try:
             await asyncio.wait_for(proc.wait(), timeout=0.5)
             return
-        except asyncio.TimeoutError:
+        except TimeoutError:
             continue
 
 
@@ -113,7 +114,7 @@ async def run_json_command(
         stdout, stderr, _ = await asyncio.wait_for(
             asyncio.gather(stdout_task, stderr_task, wait_task), timeout=timeout_seconds
         )
-    except asyncio.TimeoutError as exc:
+    except TimeoutError as exc:
         stdout_task.cancel()
         stderr_task.cancel()
         wait_task.cancel()

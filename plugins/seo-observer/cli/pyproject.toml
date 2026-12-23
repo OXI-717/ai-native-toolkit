@@ -1,10 +1,10 @@
 [project]
 name = "seo-observer"
-version = "0.1.96"
+version = "0.1.116"
 description = "Evidence-first SEO observer CLI"
 requires-python = ">=3.11"
 dependencies = [
-    "certifi>=2024.0",
+    "certifi>=2026.10.18",
     "defusedxml>=0.7",
     "google-auth[requests]>=2.0,<2.41",
 ]
@@ -13,6 +13,7 @@ dependencies = [
 dev = [
     "pytest>=8.0",
     "jsonschema>=4.0",
+    "pyyaml>=6.0",
 ]
 # PDF report rendering. Besides the package a browser is needed: `playwright install chromium`.
 # Without it commands do not fail — HTML remains, and the reason is written to pdf_error.
@@ -29,6 +30,7 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
 where = ["."]
+include = ["seo_observer*"]
 
 [tool.setuptools.package-data]
 seo_observer = [
@@ -39,4 +41,29 @@ seo_observer = [
 
 [tool.pytest.ini_options]
 pythonpath = ["."]
-asyncio_default_fixture_loop_scope = "function"
+
+# Rebuild non-editable test installs when CLI sources change without a version bump.
+[tool.uv]
+cache-keys = [{ file = "pyproject.toml" }, { file = "seo_observer/**/*.py" }, { file = "seo_observer/schemas/*.json" }, { file = "seo_observer/assets/*" }, { file = "seo_observer/migrations/*.sql" }]
+
+[dependency-groups]
+analysis = [
+    "ruff==0.17.7",
+    "basedpyright==1.40.2",
+    "deptry==0.25.1",
+]
+
+[tool.ruff]
+target-version = "py311"
+
+[tool.basedpyright]
+include = ["seo_observer"]
+pythonVersion = "3.11"
+typeCheckingMode = "standard"
+
+[tool.deptry]
+known_first_party = ["seo_observer"]
+optional_dependencies_dev_groups = ["dev"]
+
+[tool.deptry.package_module_name_map]
+google-auth = "google"
