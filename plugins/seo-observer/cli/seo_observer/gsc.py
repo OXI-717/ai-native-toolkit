@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
 import hashlib
 import json
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import quote, urlparse
@@ -319,6 +319,7 @@ class GSCAdapter:
         if not isinstance(key_values, list):
             key_values = []
         dimensions = {dimension: _key(key_values, index) for index, dimension in enumerate(query.dimensions)}
+        query_text = dimensions.get("query")
         page_url = dimensions.get("page") or "__all__"
         return {
             "project_id": "__pending__",
@@ -328,8 +329,8 @@ class GSCAdapter:
             "effective_end": period.end_date,
             "source_timezone": GSC_TIMEZONE,
             "configured_timezone": self.source.timezone,
-            "query_id": ("gsc-query:" + hashlib.sha256(dimensions["query"].encode("utf-8")).hexdigest())
-            if dimensions.get("query") else "__all__",
+            "query_id": ("gsc-query:" + hashlib.sha256(query_text.encode("utf-8")).hexdigest())
+            if query_text else "__all__",
             "query_text": dimensions.get("query") or "__all__",
             "page_id": _page_id(page_url),
             "page_url": page_url,
@@ -483,7 +484,7 @@ def doctor_gsc_source(
         errors.append("no usable credential: service account file, OAuth token file or token env")
     return {
         "ok": config_shape and bindings_valid and credential_present,
-        "live_checked": bool(live and False),
+        "live_checked": False,
         "credential_file_env": credential_file_env,
         "token_file_env": token_file_env,
         "checks": {
@@ -772,7 +773,7 @@ def _validate_gsc_token_file(path: str | Path) -> bool:
         from google.oauth2.credentials import Credentials
         Credentials.from_authorized_user_file(str(path_obj), scopes=GSC_SCOPES)
         return True
-    except Exception:
+    except (ImportError, OSError, ValueError, TypeError, KeyError):
         pass
     try:
         content = path_obj.read_text(encoding="utf-8")
@@ -782,8 +783,8 @@ def _validate_gsc_token_file(path: str | Path) -> bool:
                 return True
             if payload.get("refresh_token") and payload.get("client_id") and payload.get("client_secret"):
                 return True
-    except Exception:
-        pass
+    except (OSError, ValueError):
+        return False
     return False
 
 

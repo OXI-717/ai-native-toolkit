@@ -14,6 +14,15 @@ except ImportError:
     print(json.dumps({"_error": "pyyaml not installed"}), file=sys.stderr)
     sys.exit(1)
 
+class FrontmatterLoader(yaml.SafeLoader):
+    """Keep YAML dates and timestamps as text in the JSON interface."""
+
+
+FrontmatterLoader.add_constructor(
+    "tag:yaml.org,2002:timestamp", FrontmatterLoader.construct_scalar,
+)
+
+
 def main():
     if len(sys.argv) != 2:
         print("usage: parse-frontmatter.py <file.md>", file=sys.stderr)
@@ -34,11 +43,16 @@ def main():
         return
     fm = content[4:end]
     try:
-        data = yaml.safe_load(fm) or {}
-    except yaml.YAMLError as e:
-        print(json.dumps({"_error": f"yaml parse error: {e}"}), file=sys.stderr)
+        data = yaml.load(fm, Loader=FrontmatterLoader)
+        if data is None:
+            data = {}
+        if not isinstance(data, dict):
+            raise ValueError("frontmatter must be a mapping")
+        payload = json.dumps(data, ensure_ascii=False)
+    except (yaml.YAMLError, TypeError, ValueError) as e:
+        print(json.dumps({"_error": f"invalid frontmatter: {e}"}), file=sys.stderr)
         sys.exit(1)
-    print(json.dumps(data, ensure_ascii=False))
+    print(payload)
 
 if __name__ == "__main__":
     main()

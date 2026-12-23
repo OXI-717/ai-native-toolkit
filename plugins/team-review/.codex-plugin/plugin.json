@@ -1,6 +1,6 @@
 {
   "name": "team-review",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Multi-agent code review with confidence-based filtering",
   "author": {
     "name": "OXI-717"

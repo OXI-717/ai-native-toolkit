@@ -7,12 +7,13 @@ consumes the week's attempt: retrying a non-idempotent paid API is unsafe.
 from __future__ import annotations
 
 import math
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from seo_observer.config import compute_config_hash
 from seo_observer.growth_locale import text as _t
 from seo_observer.keyword_clusters import clean_cluster, parse_keyword_file
+from seo_observer.serp_errors import SerpValidationError
 from seo_observer.serp_storage import ensure_schema, ingest_measurement
 from seo_observer.topvisor import device_key, searcher_key
 
@@ -24,7 +25,7 @@ def money(value):
         or not math.isfinite(value)
         or value < 0
     ):
-        raise ValueError("SERP budget/price must be a finite non-negative number")
+        raise SerpValidationError("SERP budget/price must be a finite non-negative number")
     return float(value)
 
 
@@ -72,7 +73,7 @@ def weekly_check(
     try:
         ids = client.run_check(project_id=project_id, do_snapshots=True)
         if str(project_id) not in ids:
-            raise ValueError("TopVisor did not acknowledge the requested project")
+            raise SerpValidationError("TopVisor did not acknowledge the requested project")
     except Exception:
         with storage.connect() as con:
             con.execute(
@@ -119,14 +120,14 @@ def collect_market(storage, config, market, client, *, check_date, historical=Fa
         return {"status": "pending", "date": check_date, "reason": "provider_not_ready"}
     keywords = market_keywords(config, market)
     if not keywords:
-        raise ValueError("TopVisor market has no configured keywords")
+        raise SerpValidationError("TopVisor market has no configured keywords")
     devices = market.devices or tuple(
         sorted(
             {d for s in config.keyword_sets if s.market == market.id for d in s.devices}
         )
     )
     if not devices:
-        raise ValueError("TopVisor market has no devices")
+        raise SerpValidationError("TopVisor market has no devices")
     batches = []
     for region in market.regions:
         for device in devices:
@@ -152,7 +153,7 @@ def collect_market(storage, config, market, client, *, check_date, historical=Fa
                 and str(r.get("device")) == str(device_key(device))
             ]
             if len(regions) != 1:
-                raise ValueError("TopVisor region/device is not configured uniquely")
+                raise SerpValidationError("TopVisor region/device is not configured uniquely")
             positions = client.fetch_positions(
                 project_id=market.fields["project_id"],
                 region_index=regions[0]["index"],
@@ -170,18 +171,18 @@ def collect_market(storage, config, market, client, *, check_date, historical=Fa
                     "device": device,
                 }
             batches.append(
-                dict(
-                    date=check_date,
-                    market=market.id,
-                    engine=market.search_engine,
-                    region=region,
-                    device=device,
-                    source=market.provider,
-                    historical=historical,
-                    keywords=keywords,
-                    owned_positions={q: positions[q] for q in keywords},
-                    snapshots={q: snapshots[q] for q in keywords},
-                )
+                {
+                    "date": check_date,
+                    "market": market.id,
+                    "engine": market.search_engine,
+                    "region": region,
+                    "device": device,
+                    "source": market.provider,
+                    "historical": historical,
+                    "keywords": keywords,
+                    "owned_positions": {q: positions[q] for q in keywords},
+                    "snapshots": {q: snapshots[q] for q in keywords},
+                }
             )
     for batch in batches:
         ingest_measurement(storage, config, **batch)
@@ -196,7 +197,7 @@ def collect_market(storage, config, market, client, *, check_date, historical=Fa
 def run_collection(
     storage, config, client_factory, *, weekly=False, check_date=None, now=None
 ):
-    now = now or datetime.now(timezone.utc)
+    now = now or datetime.now(UTC)
     storage.bootstrap()
     storage.upsert_project_config(config, config_hash=compute_config_hash(config))
     ensure_schema(storage)
@@ -231,7 +232,7 @@ def run_collection(
             )
             continue
         if not project_id:
-            raise ValueError("Active TopVisor market requires project_id")
+            raise SerpValidationError("Active TopVisor market requires project_id")
         if runs:
             from seo_observer.serp_operations import audit
 

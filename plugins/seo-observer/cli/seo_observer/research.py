@@ -66,7 +66,7 @@ class ExaHttpTransport:
             raise RuntimeError("Exa search request failed; provider details redacted.") from exc
         value = json.loads(response_payload)
         if not isinstance(value, dict):
-            raise RuntimeError("Exa search response must be a JSON object.")
+            raise RuntimeError("Exa search response must be a JSON object.")  # noqa: TRY004 - provider protocol failures use RuntimeError
         return value
 
 
@@ -97,7 +97,7 @@ class ExaResearchAdapter:
         }
         try:
             raw = self.transport.search(request)
-        except Exception:
+        except Exception:  # noqa: BLE001 - sanitize external search transport failures
             return {
                 "ok": False,
                 "provider": self.provider,
@@ -246,7 +246,7 @@ def _default_ssl_context() -> ssl.SSLContext:
         import certifi
 
         return ssl.create_default_context(cafile=certifi.where())
-    except Exception:
+    except (ImportError, OSError, ValueError):
         return ssl.create_default_context()
 
 

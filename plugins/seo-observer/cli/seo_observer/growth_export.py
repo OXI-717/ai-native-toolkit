@@ -17,19 +17,23 @@ import os
 import shutil
 import stat
 import uuid
+from collections.abc import Callable
 from dataclasses import asdict
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from seo_observer.channels import ChannelsConfig
-from seo_observer.config import PanelConfig, KeywordSet, MarketConfig
-from seo_observer.keyword_clusters import parse_keyword_file, clean_cluster
+from seo_observer.config import KeywordSet, MarketConfig, PanelConfig
 from seo_observer.growth import build_growth, derive_growth
-from seo_observer.growth_render import render_brief, render_panel_html, render_dashboard_pages
+from seo_observer.growth_render import (
+    render_brief,
+    render_dashboard_pages,
+    render_panel_html,
+)
+from seo_observer.keyword_clusters import clean_cluster, parse_keyword_file
 from seo_observer.report_rendering import render_pdf_from_html
 from seo_observer.storage import SEOStorage
-
 
 RECEIPT_SCHEMA_VERSION = 1
 WEEKLY_FINALIZE_DELAY_DAYS = 3
@@ -73,11 +77,11 @@ def _strip_time_fields(node: Any) -> Any:
 
 
 def _utc_stamp(now: datetime) -> str:
-    return now.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return now.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _utc_compact(now: datetime) -> str:
-    return now.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    return now.astimezone(UTC).strftime("%Y%m%dT%H%M%SZ")
 
 
 def _history_weeks(before: date) -> list[tuple[date, date]]:
@@ -182,8 +186,8 @@ def export_growth(
     project_id: str,
     kind: str,
     out_dir: Path,
-    channels: ChannelsConfig = ChannelsConfig(),
-    panel: PanelConfig = PanelConfig(),
+    channels: ChannelsConfig | None = None,
+    panel: PanelConfig | None = None,
     keyword_sets: list[KeywordSet] | None = None,
     markets: tuple[MarketConfig, ...] = (),
     end_date: date | None = None,
@@ -195,11 +199,13 @@ def export_growth(
     locale: str = "ru",
     pdf_renderer: Callable[[Path, Path], None] | None = None,
 ) -> dict[str, Any]:
+    channels = channels or ChannelsConfig()
+    panel = panel or PanelConfig()
     # Resolved lazily so tests can monkeypatch ``render_pdf_from_html``.
     if pdf_renderer is None and not no_pdf:
         pdf_renderer = render_pdf_from_html
     today = today or date.today()
-    now = now or datetime.now(timezone.utc)
+    now = now or datetime.now(UTC)
     produced_at = _utc_stamp(now)
 
     if kind == "current":
@@ -292,9 +298,11 @@ def export_growth(
     # produced with --no-pdf must not satisfy a later run that wants a PDF,
     # and a changed panel_url or locale must produce a new build directory.
     render_options: dict[str, Any] = {
-        "locale": locale, "dashboard_version": 14, "panel": asdict(panel)
+        "locale": locale, "dashboard_version": 15, "panel": asdict(panel)
     }
     if kind == "weekly":
+        # A text-only correction must not reuse the previous immutable bundle.
+        render_options["brief_version"] = 3
         render_options["pdf"] = not no_pdf
         render_options["panel_url"] = panel_url
     build_key = json.dumps(
@@ -385,7 +393,7 @@ def export_growth(
             elif pdf_renderer is not None:
                 try:
                     pdf_renderer(tmp_dir / "index.html", tmp_dir / "report.pdf")
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001 - record renderer failures in the export receipt
                     pdf_state = {
                         "ok": False,
                         "error": f"{exc.__class__.__name__}: {exc}",
@@ -424,7 +432,7 @@ def export_growth(
                 "details": {"pdf": pdf_state},
             },
         }
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - clean up staged files and emit the failure receipt
         shutil.rmtree(tmp_dir, ignore_errors=True)
         failed_path = _write_failed_receipt(
             out_dir,
@@ -565,7 +573,7 @@ def _publish_or_receipt(
     """Swap all publication links; return a failure payload or ``None``."""
     try:
         _publish_links(_planned_swaps(out_dir, kind, window_label, start, build_name))
-    except Exception as exc:
+    except (OSError, ValueError, RuntimeError) as exc:
         failed_path = _write_failed_receipt(
             out_dir,
             kind,

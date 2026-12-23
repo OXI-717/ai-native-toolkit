@@ -1,10 +1,12 @@
 # Standard Workflow — Adversarial Ensemble (1 Cycle)
 
-**Agents:** 6 total (3 Scouts + Critic + Synthesizer + Fact-Checker)
+**Agents:** 7+ (3 Scouts + Stream Critic + Generator + Fact-Checker + independent Critic; +1 Generator and +1 Critic per revision round)
 **Time:** 30-60 minutes
 **Cycles:** 1
 
-This workflow is executed by the ORCHESTRATOR (you) after SKILL.md completes Step 0 preparation.
+This workflow is executed by the ORCHESTRATOR (you, the Lead) after SKILL.md completes Step 0 preparation. Only the Lead dispatches agents; workers never launch agents.
+
+> **PROTOCOL:** Generator → independent Critic, see SKILL.md. `frame.md` is shared; `generator/` and `critic/` are append-only; `sources/` is an immutable SHA-256 store with an atomic `sources/manifest.json`. `$ARTIFACTS` = `${CLAUDE_PLUGIN_ROOT}/scripts/research_artifacts.py`, `{OUTPUT_DIR}` is its `--root`.
 
 > **LANGUAGE:** All agents and the orchestrator write output files in `{REPORT_LANGUAGE}`. Default is English. Use Russian only when the user explicitly asks for Russian or `REPORT_LANGUAGE=ru`. Search queries may use English. Keep proper names and technical terms in their original language when useful.
 
@@ -35,10 +37,9 @@ Substitute variables in scout prompt template for each scout:
 - `{OUTPUT_DIR}` → research output directory path
 - `{DOMAIN_RULES}` → additional agent rules from domains.md
 - `{REPORT_LANGUAGE}` → selected report language
+- `{ARTIFACTS}` → path to `research_artifacts.py`
 
-**Launch ALL 3 scouts in ONE message** using Agent tool with:
-- `subagent_type: "general-purpose"`
-- `run_in_background: true`
+Launch all three scouts in parallel through the runtime selected in SKILL.md. Each scout stores every source it relies on with `ingest-source` and records every failed read or timeout with `record-unavailable`.
 
 ### After All Scouts Complete
 
@@ -49,12 +50,13 @@ ls {OUTPUT_DIR}/streams/
 Expected: `stream_a_*.md`, `stream_b_*.md`, `stream_c_*.md`
 
 2. If any scout didn't write a file — write from the agent's returned output
-3. Update `_PROGRESS_LOG.md`:
+3. Check the store: `python3 "$ARTIFACTS" verify-sources --root {OUTPUT_DIR}`. Exit 1/2 is an integrity problem — stop and report it, never continue with a partial store.
+4. Update `_PROGRESS_LOG.md`:
 ```markdown
 ## Cycle 1: Scouts Complete
 
 ### Stream A (Analytical): {stream_focus}
-- Sources found: [count]
+- Sources found: [count] (stored in sources/: [count], unavailable: [count])
 - Key findings: [brief list]
 
 ### Stream B (Contrarian): {stream_focus}
@@ -66,7 +68,7 @@ Expected: `stream_a_*.md`, `stream_b_*.md`, `stream_c_*.md`
 - Key findings: [brief list]
 ```
 
-## Step 2: Launch Critic (1 agent)
+## Step 2: Launch Stream Critic (1 agent)
 
 ### Preparation
 
@@ -79,8 +81,9 @@ Substitute variables:
 - `{STREAM_FILES}` → list of all stream file paths
 - `{OUTPUT_DIR}` → output directory
 - `{REPORT_LANGUAGE}` → selected report language
+- `{CRITIC_MODE}` → `streams`
 
-Launch 1 Agent (subagent_type: "general-purpose"). Wait for completion.
+Launch one researcher through the selected runtime. Wait for completion.
 
 ### After Critic Completes
 
@@ -114,28 +117,31 @@ Data is sufficient for synthesis: [YES/NO]
 
 For standard level, almost always proceed to synthesis. Only abort if scouts returned essentially nothing.
 
-## Step 4: Launch Synthesizer (1 agent)
+## Step 4: Launch Generator (Synthesizer, 1 agent)
 
 ### Preparation
 
 1. Read synthesizer prompt template: `${CLAUDE_PLUGIN_ROOT}/skills/research-ensemble/references/agent-prompts/synthesizer.md`
-2. Collect `{ALL_FILES}`: all stream files + critic review + progress log
+2. Collect `{ALL_FILES}`: `frame.md` + all stream files + stream critic review + progress log (+ for a revision: the previous `generator/vN.md`, `critic/vN_review.md` and `reviews/_fact_check_vN.md`)
 
 ### Launch
 
 Substitute variables:
 - `{ALL_FILES}` → list of ALL file paths
 - `{TOPIC}`, `{DOMAIN}`, `{LEVEL}` → research parameters (LEVEL=standard)
-- `{OUTPUT_DIR}` → output directory
-- `{REPORT_LANGUAGE}` → selected report language
+- `{OUTPUT_DIR}`, `{ARTIFACTS}`, `{REPORT_LANGUAGE}`
+- `{GENERATOR_RUN_ID}` → the id of this launch: in BB the child thread id from `bb thread spawn --parent-self`; outside BB the workflow step id or Agent task id
 
-Instruct synthesizer to use **7 sections** (standard format).
+Instruct synthesizer to use **7 sections** (standard format). The Generator writes its draft to `{OUTPUT_DIR}/drafts/generator-{GENERATOR_RUN_ID}.md`; it never writes `generator/` or `synthesis.md`.
 
-Launch 1 Agent. Wait for completion.
+Launch one researcher through the selected runtime. Wait for completion. Then the Lead stores the draft (in BB `--run-source bb-thread` is the default and is verified against `bb thread show`):
 
-### After Synthesizer Completes
+```bash
+python3 "$ARTIFACTS" write-generator --role lead {OUTPUT_DIR}/drafts/generator-{GENERATOR_RUN_ID}.md \
+  --run-id {GENERATOR_RUN_ID} --run-source bb-thread --root {OUTPUT_DIR} --json
+```
 
-Verify `{OUTPUT_DIR}/synthesis.md` exists and is non-empty.
+Outside BB pass `--run-source agent-task` or `workflow-step`; such ids are recorded as unverified.
 
 ## Step 5: Launch Fact-Checker (1 agent — MANDATORY)
 
@@ -146,32 +152,51 @@ Verify `{OUTPUT_DIR}/synthesis.md` exists and is non-empty.
 ### Launch
 
 Substitute variables:
-- `{OUTPUT_DIR}` → output directory
+- `{OUTPUT_DIR}`, `{ARTIFACTS}`, `{VERSION}` → latest generator version
 - `{NUM_CLAIMS}` → 10 (standard level)
 - `{REPORT_LANGUAGE}` → selected report language
 
-Launch 1 Agent. Wait for completion.
+Launch one researcher through the selected runtime. Wait for completion. It writes `reviews/_fact_check_v{VERSION}.md`. The Lead does **not** patch the text: corrections go to the Generator in the next revision.
 
-### After Fact-Checker Completes
+## Step 6: Independent Critic Review (1 agent, separate launch)
 
-1. Read `{OUTPUT_DIR}/reviews/_fact_check.md`
-2. If corrections needed:
-   - Read `{OUTPUT_DIR}/synthesis.md`
-   - Apply each correction listed in _fact_check.md
-   - Write updated synthesis.md
-3. Update `_PROGRESS_LOG.md`:
-```markdown
-## Fact Check
-- Claims checked: [count]
-- Corrections applied: [count]
-- Status: [ALL VERIFIED / CORRECTIONS APPLIED]
+1. Take the full sources snapshot for the latest revision:
+
+```bash
+python3 "$ARTIFACTS" critic-snapshot --root {OUTPUT_DIR} --json
 ```
 
-## Step 6: Finalization (ORCHESTRATOR)
+   Exit 2 = integrity error: stop. Save `snapshot_sha256`; `{SOURCES_SNAPSHOT}` = `{OUTPUT_DIR}/critic/snapshots/<snapshot_sha256>.json`.
+2. Read critic prompt template with `{CRITIC_MODE}` = `revision`, `{VERSION}`, `{SOURCES_SNAPSHOT}`, `{CRITIC_RUN_ID}` (id of this new launch), `{ARTIFACTS}`.
+3. Launch the Critic as a **new** researcher (a new child thread in BB). Never reuse the Generator's thread/context and never write the review yourself. The Critic writes `{OUTPUT_DIR}/drafts/critic-{CRITIC_RUN_ID}-v{VERSION}.md`; the Lead stores it:
+
+```bash
+python3 "$ARTIFACTS" write-critic --role lead {OUTPUT_DIR}/drafts/critic-{CRITIC_RUN_ID}-v{VERSION}.md \
+  --version {VERSION} --run-id {CRITIC_RUN_ID} --run-source bb-thread --snapshot <snapshot_sha256> --root {OUTPUT_DIR} --json
+```
+
+   This appends `critic/v1_review.md` (then `v2_review.md`, ...). It is refused when the Critic thread is the Generator's or the Lead's, is not a child of the Lead, does not exist, or the snapshot is stale.
+4. If `write-critic` refused — take a new snapshot and/or relaunch the Critic as a new child; do not bypass and do not substitute another run id.
+
+## Step 7: Revision Loop (max 2 rounds)
+
+1. Run `python3 "$ARTIFACTS" verify-review --root {OUTPUT_DIR} --json`.
+2. If the Critic verdict is `REVISE` or the fact-check needs corrections, launch the Generator again (Step 4) with the previous revision, review and fact-check as input, then Steps 5–6 for the new version.
+3. Stop after 2 revision rounds. A latest revision without an independent review stays an **unreviewed draft** — record that in `_PROGRESS_LOG.md`; do not relabel it.
+4. Update `_PROGRESS_LOG.md`:
+```markdown
+## Generator → Critic
+- Revisions: [v1..vN]
+- Review status: [reviewed / unreviewed_draft + reasons]
+- Fact check: claims [count], corrections [count]
+- Claim lint: [result of lint-claims on generator/vN.md]
+```
+
+## Step 8: Finalization (ORCHESTRATOR / Lead)
 
 ### Write unknowns_and_next.md
 
-Based on critic review, reflection, and gaps from streams, write:
+Based on critic reviews, reflection, gaps from streams and every source recorded as unavailable in `sources/manifest.json` (an unavailable source is an open gap, never "nothing found"), write:
 
 ```markdown
 # Unknowns and Next Steps
@@ -197,11 +222,12 @@ Write to: `{OUTPUT_DIR}/unknowns_and_next.md`
 ```markdown
 ## Final Status
 - **Completed:** {TIMESTAMP}
-- **Total agents:** 6
+- **Total agents:** [count]
 - **Files created:** [list]
+- **Review status:** [reviewed / unreviewed_draft]
 - **Status:** COMPLETE
 ```
 
 ### Return to SKILL.md
 
-Return control to SKILL.md for Step 2 (user summary).
+Return control to SKILL.md for Step 2 (`finalize --role lead`, PDF, user summary).

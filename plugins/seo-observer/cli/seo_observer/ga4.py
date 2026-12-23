@@ -8,7 +8,6 @@ from typing import Any, Protocol
 
 from seo_observer.channels import channel_slug
 
-
 GA4_RUN_REPORT_ENDPOINT = "/v1beta/{property_resource}:runReport"
 GA4_MAX_LIMIT = 250000
 DEFAULT_LIMIT = 10000
@@ -228,7 +227,7 @@ def doctor_ga4_source(
         errors.append("credential token or credential file is not present")
     return {
         "ok": config_shape and bindings_valid and credential_present,
-        "live_checked": bool(live and False),
+        "live_checked": False,
         "credential_env": credential_env,
         "credential_file_env": credential_file_env,
         "token_file_env": token_file_env,
@@ -284,8 +283,8 @@ def _structured_row(row: dict[str, Any], spec: GA4ReportSpec) -> dict[str, Any]:
 
 
 def _traffic_observations(source: GA4Source, period: GA4Period, report: dict[str, Any]) -> list[dict[str, Any]]:
-    metadata = report.get("metadata") if isinstance(report.get("metadata"), dict) else {}
-    rows = report.get("rows") if isinstance(report.get("rows"), list) else []
+    metadata = report["metadata"] if isinstance(report.get("metadata"), dict) else {}
+    rows = report["rows"] if isinstance(report.get("rows"), list) else []
     observations = []
     for row in rows:
         if not isinstance(row, dict):
@@ -326,8 +325,8 @@ def _traffic_observations(source: GA4Source, period: GA4Period, report: dict[str
 
 
 def _channel_traffic_observations(source: GA4Source, period: GA4Period, report: dict[str, Any]) -> tuple[list[dict[str, Any]], int]:
-    metadata = report.get("metadata") if isinstance(report.get("metadata"), dict) else {}
-    rows = report.get("rows") if isinstance(report.get("rows"), list) else []
+    metadata = report["metadata"] if isinstance(report.get("metadata"), dict) else {}
+    rows = report["rows"] if isinstance(report.get("rows"), list) else []
     observations = []
     dropped = 0
     for row in rows:

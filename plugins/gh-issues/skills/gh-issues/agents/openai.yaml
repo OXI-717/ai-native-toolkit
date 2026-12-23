@@ -1,5 +1,4 @@
 # Generated from plugins/gh-issues/skills/gh-issues/SKILL.md
 interface:
   display_name: "GH Issues:GH Issues"
-  short_description: "Use when managing GitHub issues via CLI. Triggers — \"create issue\", \"gh issue\", \"task tracking\", \"resume task\", \"save..."
-  default_prompt: "Use `gh-issues`."
+  short_description: "Use when managing GitHub issues via CLI. Triggers — \"create issue\", \"gh issue\", \"task tracking\",..."

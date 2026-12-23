@@ -5,10 +5,10 @@ import json
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
+from itertools import pairwise
 from typing import Any, Protocol
 
 from seo_observer.channels import channel_group, channel_slug
-
 
 FORBIDDEN_QUERY_FIELDS = frozenset(
     {
@@ -47,7 +47,7 @@ class AggregateOutcomeError(ValueError):
 class AggregateOutcomeTransport(Protocol):
     def fetch_aggregate_view(
         self,
-        descriptor: "AggregateViewDescriptor",
+        descriptor: AggregateViewDescriptor,
         *,
         params: dict[str, str],
     ) -> dict[str, Any]:
@@ -405,7 +405,7 @@ _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
     """Bearer-token requests must never be re-sent to a redirect target."""
 
-    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: D102
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
         raise AggregateOutcomeError(
             "http_aggregate endpoint must not redirect; refusing to follow the redirect target."
         )
@@ -425,9 +425,7 @@ class HttpAggregateTransport:
             raise AggregateOutcomeError("http_aggregate endpoint URL must not contain userinfo.")
         scheme = (parsed.scheme or "").lower()
         host = (parsed.hostname or "").lower()
-        if scheme == "https" and host:
-            pass
-        elif scheme == "http" and host in _LOOPBACK_HOSTS:
+        if scheme == "https" and host or scheme == "http" and host in _LOOPBACK_HOSTS:
             pass
         else:
             raise AggregateOutcomeError(
@@ -714,7 +712,7 @@ def doctor_outcome_source(
         config_shape = False
     return {
         "ok": config_shape,
-        "live_checked": bool(live and False),
+        "live_checked": False,
         "checks": {
             "config_shape": config_shape,
             "approved_views_present": approved_views is not None,
@@ -788,7 +786,7 @@ def _band(value: int, bands: tuple[int, ...]) -> str:
 def _validate_artifact_bands(bands: tuple[int, ...]) -> None:
     sorted_bands = tuple(sorted(set(bands)))
     if len(sorted_bands) < 2 or any(
-        upper - lower < 2 for lower, upper in zip(sorted_bands, sorted_bands[1:])
+        upper - lower < 2 for lower, upper in pairwise(sorted_bands)
     ):
         raise AggregateOutcomeError(
             "Artifact export bands must not create singleton intervals."

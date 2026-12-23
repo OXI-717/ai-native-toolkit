@@ -71,8 +71,7 @@ convention:
 ├── CLAUDE.md
 ├── rules/
 │   ├── git.md
-│   ├── no-secrets.md
-│   └── session-hygiene.md
+│   └── no-secrets.md
 ├── MEMORY.md
 └── <project>/
     ├── AGENTS.md

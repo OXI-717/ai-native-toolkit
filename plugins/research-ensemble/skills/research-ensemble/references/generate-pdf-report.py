@@ -7,23 +7,29 @@ Requires: reportlab (pip install reportlab)
 Fonts: Uses Arial (macOS system font) for broad Unicode support.
 """
 
-import sys
+import json
 import os
 import re
-import textwrap
+import sys
 from datetime import datetime
+from typing import Any
 
-from reportlab.lib.pagesizes import A4
-from reportlab.lib.units import mm
 from reportlab.lib.colors import HexColor
+from reportlab.lib.enums import TA_CENTER, TA_JUSTIFY
+from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle
-from reportlab.lib.enums import TA_LEFT, TA_CENTER, TA_JUSTIFY
-from reportlab.platypus import (
-    SimpleDocTemplate, Paragraph, Spacer, PageBreak,
-    Table, TableStyle, HRFlowable, KeepTogether
-)
+from reportlab.lib.units import mm
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
+from reportlab.platypus import (
+    HRFlowable,
+    PageBreak,
+    Paragraph,
+    SimpleDocTemplate,
+    Spacer,
+    Table,
+    TableStyle,
+)
 
 # --- Font Registration ---
 # macOS system fonts with broad Unicode support
@@ -33,7 +39,7 @@ try:
     pdfmetrics.registerFont(TTFont("Arial-Bold", f"{FONT_DIR}/Arial Bold.ttf"))
     pdfmetrics.registerFont(TTFont("Arial-Italic", f"{FONT_DIR}/Arial Italic.ttf"))
     pdfmetrics.registerFontFamily("Arial", normal="Arial", bold="Arial-Bold", italic="Arial-Italic")
-except Exception as e:
+except Exception as e:  # noqa: BLE001 - reportlab raises several types for missing fonts
     sys.stderr.write(f"Error: Arial fonts not found at {FONT_DIR}: {e}\n")
     sys.stderr.write("This script requires macOS with Arial fonts for Unicode support.\n")
     sys.exit(1)
@@ -81,7 +87,7 @@ STYLES = {
         "TLDR", fontName="Arial", fontSize=10.5, leading=16,
         textColor=PRIMARY, leftIndent=4*mm, rightIndent=4*mm,
         spaceBefore=3*mm, spaceAfter=3*mm, backColor=LIGHT_BG,
-        borderPadding=(3*mm, 3*mm, 3*mm, 3*mm),
+        borderPadding=(3*mm, 3*mm, 3*mm, 3*mm),  # pyright: ignore[reportArgumentType] - reportlab accepts a 4-tuple
     ),
     "footer": ParagraphStyle(
         "Footer", fontName="Arial-Italic", fontSize=8, leading=10,
@@ -90,7 +96,7 @@ STYLES = {
 }
 
 
-LABELS = {
+LABELS: dict[str, dict[str, Any]] = {
     "en": {
         "report": "RESEARCH REPORT", "level": "Level", "domain": "Domain", "date": "Date",
         "method": "Method: Multi-Agent Adversarial Ensemble (Exa AI)", "contents": "Contents",
@@ -122,6 +128,28 @@ LABELS = {
         "tldr_headings": ("TL;?DR", "Resumen ejecutivo", "Conclusiones clave"),
     },
 }
+
+
+def review_status_line(output_dir):
+    """Cover-page review status from final_status.json written by `finalize`.
+
+    A missing file in a protocol layout (generator/ exists) or an unreadable file
+    is reported as UNREVIEWED DRAFT, never as reviewed. Legacy outputs without
+    generator/ keep working and say that the status was not recorded.
+    """
+    status_path = os.path.join(output_dir, "final_status.json")
+    if not os.path.exists(status_path):
+        if os.path.isdir(os.path.join(output_dir, "generator")):
+            return "UNREVIEWED DRAFT — final_status.json missing"
+        return "Review status: not recorded (legacy layout)"
+    try:
+        with open(status_path, "r", encoding="utf-8") as f:
+            status = json.load(f)
+    except (OSError, ValueError) as e:
+        return f"UNREVIEWED DRAFT — final_status.json unreadable ({type(e).__name__})"
+    if isinstance(status, dict) and status.get("status") == "reviewed":
+        return f"Reviewed by an independent Critic — revision v{status.get('latest_version')}"
+    return "UNREVIEWED DRAFT — no independent Critic review of the latest revision"
 
 
 def language_key(language):
@@ -252,7 +280,7 @@ def parse_markdown_to_flowables(md_text):
                 textColor=TEXT_COLOR, backColor=LIGHT_BG,
                 leftIndent=4*mm, rightIndent=4*mm,
                 spaceBefore=2*mm, spaceAfter=2*mm,
-                borderPadding=(2*mm, 2*mm, 2*mm, 2*mm),
+                borderPadding=(2*mm, 2*mm, 2*mm, 2*mm),  # pyright: ignore[reportArgumentType] - reportlab accepts a 4-tuple
             )
             flowables.append(Paragraph(code_text, code_style))
             continue
@@ -354,6 +382,7 @@ def build_pdf(output_dir, topic, level, domain, language="English"):
         f"{labels['level']}: {level} &nbsp;|&nbsp; {labels['domain']}: {domain}",
         f"{labels['date']}: {timestamp}",
         labels["method"],
+        escape_xml(review_status_line(output_dir)),
     ]
     for line in meta_lines:
         story.append(Paragraph(line, STYLES["subtitle"]))
@@ -382,9 +411,9 @@ def build_pdf(output_dir, topic, level, domain, language="English"):
     # --- 1. TL;DR ---
     synthesis = read_file(os.path.join(output_dir, "synthesis.md"))
     tldr_text = ""
+    tldr_pattern = "|".join(labels["tldr_headings"])
     if synthesis:
         # Extract TL;DR section
-        tldr_pattern = "|".join(labels["tldr_headings"])
         tldr_match = re.search(
             rf'(?:^|\n)##?\s*(?:\d+\.\s*)?(?:{tldr_pattern})[^\n]*\n(.*?)(?=\n##?\s|\Z)',
             synthesis, re.DOTALL | re.IGNORECASE
@@ -474,7 +503,7 @@ def build_pdf(output_dir, topic, level, domain, language="English"):
 
     try:
         doc.build(story, onFirstPage=add_page_number, onLaterPages=add_page_number)
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - report any reportlab build failure as exit 1
         sys.stderr.write(f"PDF build failed: {e}\n")
         sys.exit(1)
     return os.path.abspath(pdf_path)

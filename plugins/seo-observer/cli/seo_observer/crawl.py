@@ -10,12 +10,13 @@ import urllib.parse
 import urllib.request
 import urllib.robotparser
 from collections import deque
+from collections.abc import Callable
 from html.parser import HTMLParser
+from http.client import HTTPException
 from pathlib import Path
-from typing import Any, Callable, Protocol
+from typing import Any, Protocol
 
 from seo_observer.config import PropertyConfig
-
 
 MAX_CRAWL_PAGES = 100
 MAX_CRAWL_DEPTH = 3
@@ -110,7 +111,7 @@ class StdlibCrawlTransport:
         try:
             with urllib.request.urlopen(request, timeout=timeout_seconds, context=self.ssl_context) as response:
                 data = response.read(max_response_bytes + 1)
-        except Exception:
+        except (OSError, ValueError, LookupError, HTTPException):
             return None
         if len(data) > max_response_bytes:
             return None
@@ -145,7 +146,7 @@ class StdlibCrawlTransport:
                 headers=headers,
                 byte_size=len(body),
             )
-        except Exception as exc:
+        except (OSError, ValueError, LookupError, HTTPException) as exc:
             return CrawlResponse(
                 status=0,
                 body="",
@@ -732,7 +733,7 @@ def _default_ssl_context() -> ssl.SSLContext:
         import certifi
 
         return ssl.create_default_context(cafile=certifi.where())
-    except Exception:
+    except (ImportError, OSError, ValueError):
         return ssl.create_default_context()
 
 

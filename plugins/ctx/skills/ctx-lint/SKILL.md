@@ -15,7 +15,7 @@ Scans projects with `AGENTS.md`, validates `@`-imports and end-markers. Reports 
 | `orchestrator` | Shared-pack `AGENTS.md` (e.g. `_ecosystem/AGENTS.md` in an ecosystem repo) | imports (key ones), no end-marker requirement |
 | `symlink-consumer` | Project repo importing orchestrator via `_ecosystem/` symlink | imports + **presence of `_ecosystem/` (symlink or dir)** + **required `@./_ecosystem/AGENTS.md` import** |
 
-Projects without `load_strategy` in frontmatter are `unmanaged` (ctx-lint skips import checks, but CLAUDE.md thin-wrapper check still runs).
+Projects without `load_strategy` still receive file/import, wrapper and budget checks. Only schema-specific checks are inapplicable. The report shows the real import count and AGENTS.md own-text size.
 
 Separately detectable issue types for the symlink pattern:
 - `missing_ecosystem_link` — consumer project has no `_ecosystem/`
@@ -24,6 +24,9 @@ Separately detectable issue types for the symlink pattern:
 
 ## Subcommands
 
+- `ctx-lint tree <path> --json` — describe the expected rule tree in index order,
+  with source lines, hashes, duplicate edges and incomplete-coverage errors.
+  This is a local read-only report, not proof of delivery to an agent.
 - `ctx-lint` — check projects in CWD scope (see below)
 - `ctx-lint <path>` — check one specific project
 - `ctx-lint --all` — force-check all discovered projects

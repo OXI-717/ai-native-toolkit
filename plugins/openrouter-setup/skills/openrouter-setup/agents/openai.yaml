@@ -2,4 +2,3 @@
 interface:
   display_name: "Openrouter Setup:Openrouter Setup"
   short_description: "Configure OpenRouter as OpenAI-compatible endpoint: kimi-k3, deepseek-v4, glm-*"
-  default_prompt: "Use `openrouter-setup`."

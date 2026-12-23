@@ -21,9 +21,9 @@ import shutil
 import sqlite3
 import subprocess
 import uuid
-from datetime import datetime, timezone
+from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Callable
 
 BACKUP_NAME_PREFIX = "observer-"
 BACKUP_NAME_SUFFIX = ".db.age"
@@ -52,8 +52,10 @@ def _tool_error(code: str, tool: str, exc: BaseException | None = None,
     """
     if exc is not None:
         detail = "timed out" if isinstance(exc, subprocess.TimeoutExpired) else "could not be executed"
-    else:
+    elif proc is not None:
         detail = f"exited with code {proc.returncode}"
+    else:
+        detail = "no process result"
     return BackupError(code, f"{tool} failed: {detail}")
 
 
@@ -139,7 +141,7 @@ def run_backup(*, db_path: Path, backup_dir: Path, recipient: str, remote: str |
     except (sqlite3.Error, OSError) as exc:
         raise BackupError("BACKUP_FAILED", f"snapshot failed: {exc}") from exc
 
-    stamp = now.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    stamp = now.astimezone(UTC).strftime("%Y%m%dT%H%M%SZ")
     final = backup_dir / f"{BACKUP_NAME_PREFIX}{stamp}{BACKUP_NAME_SUFFIX}"
     encrypted_tmp = backup_dir / f".{final.name}.tmp-{uuid.uuid4().hex}"
     try:

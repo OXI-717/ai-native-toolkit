@@ -8,7 +8,6 @@ from urllib.parse import parse_qsl, quote, urlsplit, urlunsplit
 
 from seo_observer.budget import BudgetGuard
 
-
 DATAFORSEO_COMPETITORS_DOMAIN_ENDPOINT = "/v3/dataforseo_labs/google/competitors_domain/live"
 DATAFORSEO_DOMAIN_INTERSECTION_ENDPOINT = "/v3/dataforseo_labs/google/domain_intersection/live"
 DATAFORSEO_RANKED_KEYWORDS_ENDPOINT = "/v3/dataforseo_labs/google/ranked_keywords/live"
@@ -285,7 +284,7 @@ class DataForSEOAdapter:
                 page = self.transport.get_json(endpoint, params={}, headers=headers)
             else:
                 page = self.transport.post_json(endpoint, json=[payload], headers=headers)
-        except Exception:
+        except Exception:  # noqa: BLE001 - return the provider status for injected transport failures
             return self._response(
                 collection=collection,
                 endpoint=endpoint,
@@ -549,8 +548,8 @@ def _parse_competitor_rows(items: list[Any]) -> tuple[list[dict[str, Any]], int,
         if domain in seen:
             continue
         seen.add(domain)
-        metrics = item.get("full_domain_metrics") if isinstance(item.get("full_domain_metrics"), dict) else {}
-        organic = metrics.get("organic") if isinstance(metrics.get("organic"), dict) else {}
+        metrics = item["full_domain_metrics"] if isinstance(item.get("full_domain_metrics"), dict) else {}
+        organic = metrics["organic"] if isinstance(metrics.get("organic"), dict) else {}
         rows.append(
             {
                 "domain": domain,
@@ -578,9 +577,9 @@ def _parse_intersection_rows(items: list[Any], *, competitor_domain: str) -> tup
         if not isinstance(item, dict):
             malformed += 1
             continue
-        keyword_data = item.get("keyword_data") if isinstance(item.get("keyword_data"), dict) else {}
+        keyword_data = item["keyword_data"] if isinstance(item.get("keyword_data"), dict) else {}
         keyword = _clean_str(keyword_data.get("keyword"))
-        serp = item.get("second_domain_serp_element") if isinstance(item.get("second_domain_serp_element"), dict) else {}
+        serp = item["second_domain_serp_element"] if isinstance(item.get("second_domain_serp_element"), dict) else {}
         rank = _int(serp.get("rank_group"))
         if not keyword or rank is None:
             malformed += 1
@@ -588,7 +587,7 @@ def _parse_intersection_rows(items: list[Any], *, competitor_domain: str) -> tup
         if keyword in seen:
             continue
         seen.add(keyword)
-        keyword_info = keyword_data.get("keyword_info") if isinstance(keyword_data.get("keyword_info"), dict) else {}
+        keyword_info = keyword_data["keyword_info"] if isinstance(keyword_data.get("keyword_info"), dict) else {}
         rows.append(
             {
                 "keyword": keyword,
@@ -613,8 +612,8 @@ def _parse_ranked_keyword_rows(items: list[Any], *, ranked_domain: str) -> tuple
         if not isinstance(item, dict):
             malformed += 1
             continue
-        keyword_data = item.get("keyword_data") if isinstance(item.get("keyword_data"), dict) else {}
-        serp = item.get("ranked_serp_element") if isinstance(item.get("ranked_serp_element"), dict) else {}
+        keyword_data = item["keyword_data"] if isinstance(item.get("keyword_data"), dict) else {}
+        serp = item["ranked_serp_element"] if isinstance(item.get("ranked_serp_element"), dict) else {}
         keyword = _clean_str(keyword_data.get("keyword"))
         if not keyword:
             malformed += 1
@@ -622,7 +621,7 @@ def _parse_ranked_keyword_rows(items: list[Any], *, ranked_domain: str) -> tuple
         if keyword in seen:
             continue
         seen.add(keyword)
-        keyword_info = keyword_data.get("keyword_info") if isinstance(keyword_data.get("keyword_info"), dict) else {}
+        keyword_info = keyword_data["keyword_info"] if isinstance(keyword_data.get("keyword_info"), dict) else {}
         rows.append(
             {
                 "keyword": keyword,
@@ -720,7 +719,7 @@ def _cost(provider_cost_usd: float) -> dict[str, Any]:
 
 
 def _basic_payload(auth: DataForSEOAuth) -> str:
-    return base64.b64encode(f"{auth.login}:{auth.password}".encode("utf-8")).decode("ascii")
+    return base64.b64encode(f"{auth.login}:{auth.password}".encode()).decode("ascii")
 
 
 def _valid_auth_part(value: str) -> bool:

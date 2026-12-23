@@ -1,5 +1,4 @@
 # Generated from plugins/infocompressor/skills/infocompressor/SKILL.md
 interface:
   display_name: "Infocompressor:Infocompressor"
-  short_description: "Use for lossless dense summaries. Triggers — \"compress this\", \"make it shorter but keep everything\", \"cheat sheet\", \"..."
-  default_prompt: "Use `infocompressor`."
+  short_description: "Use for lossless dense summaries. Triggers — \"compress this\", \"make it shorter but keep everythin..."

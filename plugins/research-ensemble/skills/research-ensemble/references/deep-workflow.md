@@ -4,7 +4,9 @@
 **Time:** 1-4 hours
 **Cycles:** 3 (Broad Search → Deep Dives → Synthesis + Verification)
 
-This workflow is executed by the ORCHESTRATOR (you) after SKILL.md completes Step 0 preparation.
+This workflow is executed by the ORCHESTRATOR (you, the Lead) after SKILL.md completes Step 0 preparation. Only the Lead dispatches agents; workers never launch agents.
+
+> **PROTOCOL:** the Generator → independent Critic protocol from SKILL.md applies to every synthesis revision. `frame.md` is shared, `generator/` and `critic/` are append-only, `sources/` is an immutable SHA-256 store with an atomic `sources/manifest.json`. `$ARTIFACTS` = `${CLAUDE_PLUGIN_ROOT}/scripts/research_artifacts.py`; `{OUTPUT_DIR}` is its `--root`. Same rules for scouts, deep divers and the Critic snapshot as in standard-workflow.md.
 
 > **LANGUAGE:** All agents and the orchestrator write output files in `{REPORT_LANGUAGE}`. Default is English. Use Russian only when the user explicitly asks for Russian or `REPORT_LANGUAGE=ru`. Search queries may use English. Keep proper names and technical terms in their original language when useful.
 
@@ -61,13 +63,13 @@ This workflow is executed by the ORCHESTRATOR (you) after SKILL.md completes Ste
 
 #### Launch
 
-Substitute variables in scout prompt, including `{REPORT_LANGUAGE}`. **Launch ALL 4-5 scouts in ONE message** with `run_in_background: true`.
+Substitute variables in scout prompt, including `{REPORT_LANGUAGE}` and `{ARTIFACTS}`. Launch all scouts in parallel through the runtime selected in SKILL.md. Every source a scout relies on goes through `ingest-source`; every failed read or timeout through `record-unavailable`.
 
 #### After Scouts Complete
 
-Same verification as standard workflow. Update `_PROGRESS_LOG.md`.
+Same verification as standard workflow, including `verify-sources`. Update `_PROGRESS_LOG.md`.
 
-### Step 2: Launch Critic + Statistician (2 parallel)
+### Step 2: Launch Stream Critic + Statistician (2 parallel)
 
 #### When to Launch Statistician
 
@@ -85,12 +87,12 @@ To check: scan stream files for numerical claims (percentages, dollar amounts, s
 
 1. Read critic prompt: `${CLAUDE_PLUGIN_ROOT}/skills/research-ensemble/references/agent-prompts/critic.md`
 2. Read statistician prompt: `${CLAUDE_PLUGIN_ROOT}/skills/research-ensemble/references/agent-prompts/statistician.md`
-3. Set `{STREAM_FILES}` to all stream file paths
+3. Set `{STREAM_FILES}` to all stream file paths and `{CRITIC_MODE}` to `streams`
 4. Set `{REPORT_LANGUAGE}` to the selected report language
 
 #### Launch
 
-Launch BOTH in ONE message (both with `run_in_background: true`).
+Dispatch both researchers in parallel through the selected runtime.
 If statistician is not needed, launch only critic.
 
 #### After Both Complete
@@ -142,7 +144,7 @@ Write to `_PROGRESS_LOG.md`:
 
 #### Launch
 
-Substitute variables for each deep diver, including `{REPORT_LANGUAGE}`. **Launch ALL in ONE message** with `run_in_background: true`.
+Substitute variables for each deep diver, including `{REPORT_LANGUAGE}` and `{ARTIFACTS}`. Dispatch all researchers in parallel through the selected runtime. Deep divers store their sources with `ingest-source` like scouts.
 
 #### After Deep Divers Complete
 
@@ -171,30 +173,31 @@ Read all files (streams + deep dives + reviews). Write reflection to `_PROGRESS_
 **Agreement level:** X/Y = Z%
 ```
 
-3. Decision:
+3. Count only stored sources (`sources/manifest.json`) as support. An unavailable source (read error, timeout) is "not mentioned", never "refutes" and never "supports".
+4. Decision:
    - `≥ 0.70` → **Convergence sufficient.** Proceed to Cycle 3.
    - `0.50 - 0.70` → **Partial convergence.** Launch 1 additional deep dive on the most contested question. Then proceed.
    - `< 0.50` → **Weak convergence.** Flag as genuinely uncertain topic. Proceed anyway but synthesis must reflect uncertainty prominently.
 
-4. For CONTESTED claims: record both sides with evidence grades. Do NOT resolve by force.
-5. For SINGLE SOURCE claims: mark confidence LOW.
+5. For CONTESTED claims: record both sides with evidence grades. Do NOT resolve by force.
+6. For SINGLE SOURCE claims: mark confidence LOW.
 
 ---
 
 ## Cycle 3: Synthesize + Verify (20-30% of time)
 
-### Step 6: Launch Synthesizer (1 agent)
+### Step 6: Launch Generator (Synthesizer, 1 agent)
 
 #### Preparation
 
 1. Read synthesizer prompt: `${CLAUDE_PLUGIN_ROOT}/skills/research-ensemble/references/agent-prompts/synthesizer.md`
-2. Collect `{ALL_FILES}`: ALL streams + deep dives + critic + statistician + progress log
+2. Collect `{ALL_FILES}`: `frame.md` + ALL streams + deep dives + stream critic + statistician + progress log
 
 #### Launch
 
-Set `{LEVEL}` = deep (10 sections) and pass `{REPORT_LANGUAGE}`. Launch 1 Agent. Wait for completion.
+Set `{LEVEL}` = deep (10 sections), `{GENERATOR_RUN_ID}` = id of this launch (child thread id in BB), and pass `{REPORT_LANGUAGE}` and `{ARTIFACTS}`. Launch one researcher through the selected runtime. Wait for completion. The Lead stores the draft with `write-generator --role lead ... --run-source bb-thread` exactly as in standard-workflow.md Step 4.
 
-Verify `{OUTPUT_DIR}/synthesis.md` exists.
+Verify the new `generator/vN.md` exists. The Generator never writes `synthesis.md`.
 
 ### Step 7: Launch Domain Reviewer (conditional)
 
@@ -212,17 +215,21 @@ Verify `{OUTPUT_DIR}/synthesis.md` exists.
 
 Read domain-reviewer prompt: `${CLAUDE_PLUGIN_ROOT}/skills/research-ensemble/references/agent-prompts/domain-reviewer.md`
 
+Set `{SYNTHESIS_FILE}` to the latest `generator/vN.md` for the Domain Reviewer (Step 7). Its review names that version; in Step 8a the Critic gets it together with the revision it actually applies to.
+
 Set `{USER_PROFILE}` if health domain and profile exists. Pass `{REPORT_LANGUAGE}`.
 
 #### Launch
 
-Launch 1 Agent. Wait for completion. Verify `{OUTPUT_DIR}/reviews/_domain_review.md` exists.
+Launch one researcher through the selected runtime. Wait for completion. Verify `{OUTPUT_DIR}/reviews/_domain_review.md` exists.
 
 ### Step 8: Launch Fact-Checker (MANDATORY ALWAYS)
 
-Same as standard workflow but with `{NUM_CLAIMS}` = 15 and `{REPORT_LANGUAGE}` set.
+Same as standard workflow but with `{NUM_CLAIMS}` = 15 and `{REPORT_LANGUAGE}` set. Output: `reviews/_fact_check_v{VERSION}.md`. Corrections go to the Generator's next revision; the Lead does not patch the text.
 
-Apply corrections to synthesis.md if needed.
+### Step 8a: Independent Critic Review + Revision Loop (MANDATORY)
+
+Same as standard workflow Steps 6–7: `critic-snapshot` → Critic as a **new** launch with `{CRITIC_MODE}` = `revision` and the full `{SOURCES_SNAPSHOT}` → `write-critic` → `verify-review`. The Critic also receives `reviews/_domain_review.md` and the fact check for the version. Max 2 revision rounds (each round: Generator → Fact-Checker → Critic). A latest revision without an independent review stays an **unreviewed draft**.
 
 ### Step 9: Launch Interaction Mapper (conditional)
 
@@ -240,13 +247,15 @@ Apply corrections to synthesis.md if needed.
 
 Read interaction-mapper prompt: `${CLAUDE_PLUGIN_ROOT}/skills/research-ensemble/references/agent-prompts/interaction-mapper.md`
 
-Set `{DEEP_DIVE_FILES}` to all deep dive file paths. Pass `{REPORT_LANGUAGE}`.
+Re-resolve `{SYNTHESIS_FILE}` after Step 8a: the revision loop may have added `generator/v2.md` or `v3.md`, so set it to the latest `generator/vN.md` (highest N in `generator/`, the same version `verify-review` reports as `latest_version`) — never reuse the value chosen in Step 7. Set `{DEEP_DIVE_FILES}` to all deep dive file paths. Pass `{REPORT_LANGUAGE}`.
 
 #### Launch
 
-Launch 1 Agent. Wait for completion. Verify `{OUTPUT_DIR}/interaction_map.md` exists.
+Launch one researcher through the selected runtime. Wait for completion. Verify `{OUTPUT_DIR}/interaction_map.md` exists.
 
 ### Step 10: Finalization (ORCHESTRATOR)
+
+Everything written here (unknowns, consensus reference) is based on the latest `generator/vN.md` after Step 8a, the same revision `finalize` publishes.
 
 #### Write unknowns_and_next.md
 
@@ -264,7 +273,10 @@ More detailed than standard level:
 - [Unexpected discovery]
 
 ## Unresolved Critic Findings
-- [Critic findings that were not fully resolved]
+- [Critic findings that were not fully resolved, from critic/vN_review.md]
+
+## Unavailable Sources
+- [source id] — [reason from sources/manifest.json: read error / timeout / paywall]; treated as an open gap, not as "no data"
 
 ## Suggested Follow-up Research (at least 3)
 1. **[Topic]** — Method: [approach], Priority: [HIGH/MEDIUM], Effort estimate: [hours]
@@ -311,9 +323,10 @@ Write to: `{OUTPUT_DIR}/consensus_reference.md`
 - **Files created:** [list all]
 - **Corrections applied:** [from fact-checker]
 - **Domain review:** [summary]
+- **Review status:** [reviewed / unreviewed_draft + reasons from verify-review]
 - **Status:** COMPLETE
 ```
 
 #### Return to SKILL.md
 
-Return control to SKILL.md for Step 2 (user summary).
+Return control to SKILL.md for Step 2 (`finalize --role lead`, PDF, user summary).

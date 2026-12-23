@@ -37,7 +37,7 @@ def write_polished_report_artifacts(
     pdf_path = output_dir / f"{basename}.pdf"
     try:
         render_pdf_from_html(html_path, pdf_path)
-    except Exception as exc:  # pragma: no cover - exact renderer failures are environment-specific
+    except Exception as exc:  # pragma: no cover  # noqa: BLE001 - keep HTML when the external PDF renderer fails
         return RenderedReportArtifacts(
             html_path=html_path,
             pdf_path=None,

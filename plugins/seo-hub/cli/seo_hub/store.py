@@ -6,8 +6,8 @@ import hashlib
 import json
 import os
 import re
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Iterator
 
 from seo_hub.errors import SeoHubError
 from seo_hub.run_models import ArtifactRef, RunManifest, SourceStatus
@@ -177,9 +177,17 @@ def _manifest_from_json(payload: object) -> RunManifest:
     if not isinstance(payload, dict):
         raise StoreError("run manifest payload must be a JSON object")
     sources: dict[str, SourceStatus] = {}
-    for name, raw in (payload.get("sources") if isinstance(payload.get("sources"), dict) else {}).items():
+    raw_sources = payload.get("sources", {})
+    if not isinstance(raw_sources, dict):
+        raise StoreError("run manifest sources must be an object")
+    for name, raw in raw_sources.items():
         if not isinstance(raw, dict):
             continue
+        raw_artifacts = raw.get("artifacts", [])
+        if not isinstance(raw_artifacts, list):
+            raise StoreError("run manifest artifacts must be a list")
+        status = raw.get("source_status")
+        error = raw.get("error")
         artifacts = [
             ArtifactRef(
                 name=str(item["name"]),
@@ -188,7 +196,7 @@ def _manifest_from_json(payload: object) -> RunManifest:
                 bytes=item.get("bytes") if isinstance(item.get("bytes"), int) else None,
                 media_type=str(item["media_type"]) if item.get("media_type") is not None else None,
             )
-            for item in raw.get("artifacts", [])
+            for item in raw_artifacts
             if isinstance(item, dict) and {"name", "path", "sha256"} <= set(item)
         ]
         sources[str(name)] = SourceStatus(
@@ -196,8 +204,8 @@ def _manifest_from_json(payload: object) -> RunManifest:
             status=str(raw.get("status") or "failed"),  # type: ignore[arg-type]
             quality=str(raw.get("quality") or "missing"),  # type: ignore[arg-type]
             artifacts=artifacts,
-            source_status=dict(raw.get("source_status")) if isinstance(raw.get("source_status"), dict) else {},
-            error=dict(raw.get("error")) if isinstance(raw.get("error"), dict) else None,
+            source_status=dict(status) if isinstance(status, dict) else {},
+            error=dict(error) if isinstance(error, dict) else None,
             started_at=str(raw["started_at"]) if raw.get("started_at") is not None else None,
             finished_at=str(raw["finished_at"]) if raw.get("finished_at") is not None else None,
             command=[str(item) for item in raw.get("command", [])] if isinstance(raw.get("command"), list) else [],

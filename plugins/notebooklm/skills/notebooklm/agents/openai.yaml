@@ -1,5 +1,4 @@
 # Generated from plugins/notebooklm/skills/notebooklm/SKILL.md
 interface:
   display_name: "Notebooklm:Notebooklm"
-  short_description: "Use when querying Google NotebookLM notebooks for source-grounded answers or managing the notebook library."
-  default_prompt: "Use `notebooklm`."
+  short_description: "Use when querying Google NotebookLM notebooks for source-grounded answers or managing the noteboo..."

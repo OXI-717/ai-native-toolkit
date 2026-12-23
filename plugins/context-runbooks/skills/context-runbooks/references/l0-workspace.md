@@ -21,8 +21,7 @@ artifacts, and temporary work have obvious places.
 ├── CLAUDE.md
 ├── rules/
 │   ├── git.md
-│   ├── no-secrets.md
-│   └── session-hygiene.md
+│   └── no-secrets.md
 ├── _credentials/        # local only, never committed
 ├── _research/           # optional
 └── <project>/
@@ -48,7 +47,6 @@ that placement rules are written down.
 
 @./rules/git.md
 @./rules/no-secrets.md
-@./rules/session-hygiene.md
 ```
 
 ## CLAUDE.md Starter

@@ -12,13 +12,16 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from seo_hub.auth import AuthError, local_noauth_principal, principal_from_cloudflare_access_jwt
+from seo_hub.auth import (
+    AuthError,
+    local_noauth_principal,
+    principal_from_cloudflare_access_jwt,
+)
 from seo_hub.client import APIError, HubAPI
 from seo_hub.errors import SeoHubError
 from seo_hub.registry import Registry, load_registry
 from seo_hub.store import RunStore
 from seo_hub.web import render_index, render_project, render_run
-
 
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*\Z")
 _LOOPBACK = {"127.0.0.1", "localhost", "::1"}
@@ -62,9 +65,10 @@ class HTTPRunStore(RunStore):
 
 def create_server(registry: Registry, *, host: str = "127.0.0.1", port: int = 8080) -> ThreadingHTTPServer:
     """Create a local listener or a JWT-protected private/container listener."""
-    if registry.server is None:
+    settings = registry.server
+    if settings is None:
         raise AuthError("registry has no [server] section; the HTTP server cannot start")
-    auth_mode = registry.server.auth_mode
+    auth_mode = settings.auth_mode
     if auth_mode not in {"local_noauth", "cloudflare_access"}:
         raise AuthError("Unsupported server auth_mode")
     if auth_mode == "local_noauth" and host not in _LOOPBACK:
@@ -81,11 +85,12 @@ def create_server(registry: Registry, *, host: str = "127.0.0.1", port: int = 80
     # Resolve localhost ourselves so a hosts/DNS override cannot widen the bind.
     host = "127.0.0.1" if host == "localhost" else host
     bind = f"[{host}]:{port}" if host == "::1" else f"{host}:{port}"
-    local_registry = replace(registry, server=replace(registry.server, bind=bind))
+    local_registry = replace(registry, server=replace(settings, bind=bind))
     local_principal = local_noauth_principal(local_registry) if auth_mode == "local_noauth" else None
     api = HubAPI(registry=local_registry, store=HTTPRunStore(registry.data_dir))
 
     class Handler(BaseHTTPRequestHandler):
+
         def do_GET(self) -> None:
             self._handle()
 
@@ -138,6 +143,7 @@ def create_server(registry: Registry, *, host: str = "127.0.0.1", port: int = 80
                 parsed = urlsplit("http://" + authority)
                 return (
                     parsed.hostname in _LOOPBACK
+                    and isinstance(self.server, ThreadingHTTPServer)
                     and (parsed.port or 80) == self.server.server_port
                     and parsed.username is None and parsed.password is None
                     and not parsed.path and not parsed.query and not parsed.fragment
@@ -205,10 +211,12 @@ def create_server(registry: Registry, *, host: str = "127.0.0.1", port: int = 80
             assertions = self.headers.get_all("Cf-Access-Jwt-Assertion", [])
             if len(assertions) != 1 or not assertions[0].strip():
                 raise AuthError("A verified Cloudflare Access JWT assertion is required.")
-            audiences = [registry.server.human_audience]
+            audiences = [settings.human_audience]
             if is_api:
-                audiences.insert(0, registry.server.service_audience)
+                audiences.insert(0, settings.service_audience)
             for audience in audiences:
+                if not audience:
+                    raise AuthError("Cloudflare Access audience is missing.")
                 try:
                     return principal_from_cloudflare_access_jwt(
                         assertions[0], registry=registry, audience=audience,
@@ -251,8 +259,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         registry = load_registry(args.config)
+        if registry.server is None:
+            raise AuthError("registry has no [server] section; the HTTP server cannot start")
         with create_server(registry, host=args.host, port=args.port) as server:
             bound_host, bound_port = server.server_address[:2]
+            bound_host = str(bound_host)
             url_host = f"[{bound_host}]" if ":" in bound_host else bound_host
             print(f"SEO Hub: http://{url_host}:{bound_port} ({registry.server.auth_mode}, read-only)", flush=True)
             server.serve_forever()

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 import fcntl
 import hashlib
 import json
@@ -8,19 +9,16 @@ import re
 import tomllib
 from contextlib import contextmanager
 from dataclasses import dataclass
-import dataclasses
 from pathlib import Path
-
-from seo_observer.growth_locale import text as panel_text
-from seo_observer.credential_source import CredentialSource
-from typing import Any
+from typing import Any, Never, TypeGuard
 from urllib.parse import urlparse
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from seo_observer.channels import ChannelsConfig
+from seo_observer.credential_source import CredentialSource
+from seo_observer.growth_locale import text as panel_text
 from seo_observer.serp import Competitor, CompetitorConfig
 from seo_observer.webmaster import validate_host_id
-
 
 DEFAULT_HOME = Path.home() / ".seo-observer"
 CONFIG_RELATIVE_PATH = Path(".seo-observer") / "project.toml"
@@ -243,9 +241,9 @@ class ProjectConfig:
     keyword_sets: list[KeywordSet]
     outcomes: list[OutcomeConfig]
     markets: tuple[MarketConfig, ...] = ()
-    credential_source: CredentialSource = CredentialSource()
-    channels: ChannelsConfig = ChannelsConfig()
-    panel: PanelConfig = PanelConfig()
+    credential_source: CredentialSource = dataclasses.field(default_factory=CredentialSource)
+    channels: ChannelsConfig = dataclasses.field(default_factory=ChannelsConfig)
+    panel: PanelConfig = dataclasses.field(default_factory=PanelConfig)
 
 
 def observer_home() -> Path:
@@ -1220,9 +1218,10 @@ def _validate_source_provider(
     path: Path,
 ) -> None:
     provider = source.get("provider")
-    if name in {"competitor_discovery", "competitor_research"}:
-        if not isinstance(provider, str) or provider not in providers:
-            _invalid("SOURCE_PROVIDER_NOT_CONFIGURED", path, provider)
+    if name in {"competitor_discovery", "competitor_research"} and (
+        not isinstance(provider, str) or provider not in providers
+    ):
+        _invalid("SOURCE_PROVIDER_NOT_CONFIGURED", path, provider)
     if name == "serp" and provider == "dataforseo_google_organic" and "dataforseo" not in providers:
         _invalid("SOURCE_PROVIDER_NOT_CONFIGURED", path, provider)
 
@@ -1245,7 +1244,7 @@ def _optional_budget(
     return budget
 
 
-def _valid_credential_env_name(value: Any) -> bool:
+def _valid_credential_env_name(value: Any) -> TypeGuard[str]:
     return isinstance(value, str) and bool(PROVIDER_CREDENTIAL_ENV_RE.fullmatch(value))
 
 
@@ -1265,7 +1264,7 @@ def _valid_domain_pattern(value: str) -> bool:
         return False
     if "://" in value or "/" in value or "?" in value or "#" in value or ":" in value or "@" in value:
         return False
-    host = value[2:] if value.startswith("*.") else value
+    host = value.removeprefix("*.")
     if not host or host.startswith(".") or host.endswith(".") or ".." in host:
         return False
     labels = host.split(".")
@@ -1312,18 +1311,18 @@ def _to_serp_competitor_config(config: CompetitorsConfig) -> CompetitorConfig:
     )
 
 
-def _invalid(validation_code: str, path: Path, value: Any | None = None) -> None:
+def _invalid(validation_code: str, path: Path, value: Any | None = None) -> Never:
     details: dict[str, Any] = {"path": str(path), "validation_code": validation_code}
     if value is not None:
         details["value"] = value
     raise ConfigError("CONFIG_INVALID", "Project config is invalid.", details)
 
 
-def _is_int(value: Any) -> bool:
+def _is_int(value: Any) -> TypeGuard[int]:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
-def _is_number(value: Any) -> bool:
+def _is_number(value: Any) -> TypeGuard[int | float]:
     return isinstance(value, int | float) and not isinstance(value, bool)
 
 

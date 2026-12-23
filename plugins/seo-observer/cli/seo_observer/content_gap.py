@@ -9,8 +9,8 @@ from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import urlparse
 
+from seo_observer.artifact_schemas import matches_artifact_schema
 from seo_observer.config import ProjectConfig, compute_config_hash, observer_home
-
 
 REPORT_COMMAND = "competitors.report"
 DETERMINISTIC_QUALITIES = {"live", "partial"}
@@ -330,7 +330,7 @@ def validate_brief(brief: dict[str, Any], citation_index: dict[str, Citation]) -
         if is_metric_claim and not any(citation.deterministic for citation in citations):
             errors.append(_validation_error("RESEARCH_ONLY_UNSUPPORTED_CLAIM", index, "Research-only citations cannot support rank, traffic, SOV, or trend claims.", {"type": claim_type}))
 
-        urls_in_text = {_clean_url(url) for url in URL_RE.findall(text)} - {None}
+        urls_in_text = {clean for url in URL_RE.findall(text) if (clean := _clean_url(url)) is not None}
         for normalized in sorted(urls_in_text):
             if normalized not in {citation.url for citation in citations if citation.url}:
                 errors.append(_validation_error("FABRICATED_URL", index, "Brief claim contains a URL not present in cited evidence.", {"url": normalized}))
@@ -531,7 +531,7 @@ def _schema_errors(*, discovery: dict[str, Any], serp: dict[str, Any], content: 
     }
     errors = []
     for name, (artifact, schema) in expected.items():
-        if artifact.get("schema") != schema:
+        if not matches_artifact_schema(artifact.get("schema"), schema):
             errors.append(_error("CONTENT_GAP_INPUT_SCHEMA_INVALID", "Input artifact schema is invalid.", {"artifact": name, "expected_schema": schema, "actual_schema": artifact.get("schema")}))
 
     artifacts = {"discovery": discovery, "serp": serp, "content": content}

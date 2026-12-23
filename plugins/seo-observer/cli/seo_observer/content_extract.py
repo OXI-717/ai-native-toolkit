@@ -7,12 +7,13 @@ import json
 import re
 import ssl
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import urllib.robotparser
 from html.parser import HTMLParser
+from http.client import HTTPException
 from typing import Any, Protocol
-
 
 USER_AGENT = "seo-observer/competitor-research"
 DEFAULT_TIMEOUT_SECONDS = 10
@@ -69,7 +70,7 @@ class StdlibPageTransport:
                 context=self.ssl_context,
             ) as response:
                 data = response.read(DEFAULT_MAX_RESPONSE_BYTES)
-        except Exception:
+        except (OSError, ValueError, LookupError, HTTPException):
             return None
         return data.decode("utf-8", errors="replace")
 
@@ -92,7 +93,7 @@ class StdlibPageTransport:
         except urllib.error.HTTPError as exc:
             body = exc.read(min(max_response_bytes, 4096)).decode("utf-8", errors="replace")
             return {"status": int(exc.code), "body": body, "headers": dict(exc.headers)}
-        except Exception as exc:
+        except (OSError, ValueError, LookupError, HTTPException) as exc:
             return {"status": 0, "body": "", "headers": {}, "error": f"{exc.__class__.__name__}: {exc}"}
 
 
@@ -101,7 +102,7 @@ def _default_ssl_context() -> ssl.SSLContext:
         import certifi
 
         return ssl.create_default_context(cafile=certifi.where())
-    except Exception:
+    except (ImportError, OSError, ValueError):
         return ssl.create_default_context()
 
 
@@ -382,7 +383,7 @@ def _safe_md(value: str) -> str:
 
 def _charset(content_type: str | None) -> str:
     if content_type:
-        match = re.search(r"charset=([^;\s]+)", content_type, flags=re.I)
+        match = re.search(r"charset=([^;\s]+)", content_type, flags=re.IGNORECASE)
         if match:
             return match.group(1)
     return "utf-8"

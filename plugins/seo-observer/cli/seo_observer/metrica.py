@@ -4,7 +4,6 @@ from dataclasses import dataclass
 from typing import Any, Protocol
 from urllib.parse import urlparse
 
-
 REPORTS_DATA_ENDPOINT = "/stat/v1/data"
 ORGANIC_FILTER = "ym:s:trafficSource=='organic'"
 DEFAULT_LIMIT = 10000
@@ -295,7 +294,7 @@ def doctor_metrica_source(
         errors.append("credential token is not present")
     return {
         "ok": config_shape and token_present,
-        "live_checked": bool(live and False),
+        "live_checked": False,
         "checks": {
             "config_shape": config_shape,
             "token_present": token_present,

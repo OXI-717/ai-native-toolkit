@@ -2,4 +2,3 @@
 interface:
   display_name: "Agent Time:Agent Time"
   short_description: "Install or diagnose aw-agent-time; report ActivityWatch work and agent time."
-  default_prompt: "Use `agent-time`."

@@ -47,7 +47,7 @@ StatusLine (every turn)
 | `~/.claude/handoff/<project-hash>/HANDOFF.meta.json` | Metadata (session, timestamp, cwd) |
 | `~/.claude/handoff/<project-hash>/<session-id>.md` | Per-session archive |
 
-Project hash: cwd with `/` replaced by `-`. Example: `/home/alex/work/repo` -> `-home-alex-work-repo`
+To get the project hash, replace each `/` in the working directory's absolute path with `-`.
 
 ## Handoff Format
 
@@ -253,18 +253,13 @@ chmod +x ~/.claude/hooks/pre-compact.py ~/.claude/hooks/handoff-autosave.py \
 
 ## Which handoff gets restored
 
-Saved per session (`<session-id>.md`), per tmux pane (`pane-<pane>.md`) and per project
-(`HANDOFF.md`). Restore order:
+The automatic `compact` restore checks the exact session ID and working
+directory against the snapshot header. An explicit `clear` may also use the
+same tmux pane's snapshot for that directory. A pending LFG rotation marker
+can authorize transfer on startup.
 
-1. `<session-id>.md` — the `/compact` case, where the id is preserved;
-2. `pane-<TMUX_PANE>.md` — the `/clear` case: the id is regenerated, but the operator is
-   still sitting in the same pane, so that pane's handoff is the one that belongs to them;
-3. the newest `<session-id>.md` archive, explicitly labelled `foreign-session` so neither
-   Claude nor the operator can mistake another session's context for an exact match;
-4. legacy `HANDOFF.md`, also explicitly labelled foreign, when no session archive exists.
-
-`HANDOFF.md` remains a convenience copy of the latest save. Durable context lives in the
-per-session files, so another session updating the convenience copy does not erase it.
+`HANDOFF.md` is a convenience copy for deliberate inspection. Automatic
+restore leaves other sessions' archives out of the model context.
 
 Claude-only by design (`~/.claude` paths, Claude hook events); excluded from Codex.
 

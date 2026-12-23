@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import hashlib
 import json
-import tomllib
 import sqlite3
+import tomllib
 from dataclasses import asdict, dataclass
 from datetime import date, datetime
 from pathlib import Path
@@ -11,7 +11,6 @@ from typing import Any
 
 from seo_observer.comparisons import _as_float, _bad_data_state, _path_value
 from seo_observer.storage import SEOStorage
-
 
 ACTION_POLICY_VERSION = "action-verdict-v1"
 LIFECYCLE_STATES = {"planned", "active", "done", "tombstoned"}
@@ -207,7 +206,7 @@ def action_from_dict(raw: dict[str, Any]) -> SEOAction:
 
     try:
         s = str(raw["changed_at"]).strip()
-        if s.endswith("Z") or s.endswith("z"):
+        if s.endswith(("Z", "z")):
             s = s[:-1] + "+00:00"
         if len(s) == 10:
             date.fromisoformat(s)
@@ -695,7 +694,7 @@ def _window_observation_days(window: MeasurementWindow) -> int:
 
 def _date(value: str) -> date:
     s = value.strip()
-    if s.endswith("Z") or s.endswith("z"):
+    if s.endswith(("Z", "z")):
         s = s[:-1] + "+00:00"
     try:
         return date.fromisoformat(s)

@@ -77,3 +77,10 @@ Format:
 - Distinguish clinically meaningful effect sizes from merely statistically significant
 - Check if confidence intervals are reported
 - **MUST write output file before finishing**
+
+## Protocol Rules (all workers)
+
+- **Do not launch other agents.** No sub-agents, child threads, workflows or recursive researchers. If more work is needed, say so in your output; only the Lead dispatches agents.
+- **Do not write final artifacts.** `synthesis.md`, the PDF and `final_status.json` are written only by the Lead via `finalize --role lead`.
+- **Four claim statuses, never mixed:** source fact `[FACT src:<sha256 prefix>]` (stated by a stored source in `sources/`), stakeholder statement `[STAKEHOLDER: <role>]` (said by the user or an interviewee), hypothesis `[HYPOTHESIS]` (inference or extrapolation), verified result `[VERIFIED: <check>]` (confirmed by a named reproducible check). Do not upgrade a status without new evidence.
+- **A read error or timeout is never zero.** A read error, timeout, paywall, empty response or unavailable source means "unknown", never zero, "no data", "no risks" or "no counter-evidence". Record it (`python3 {ARTIFACTS} record-unavailable --root {OUTPUT_DIR} --source-id <url> --reason "<what failed>"`) and name it in your output.

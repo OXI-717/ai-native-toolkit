@@ -9,7 +9,6 @@ from statistics import median
 from typing import Any, Protocol
 from urllib.parse import urlparse
 
-
 DEFAULT_ENDPOINT = "/search-api/v2/web/search"
 DEFAULT_API_FAMILY = "yandex_search_api"
 DEFAULT_API_VERSION = "v2"
@@ -39,6 +38,14 @@ PROVIDER_DRIVES_BROWSER = {
     "topvisor_google_organic": False,
     "topvisor_yandex_organic": False,
 }
+
+# Feature labels that mark a result row as belonging to the Yandex neuro block
+# (the AI-generated answer block above organic results). Kept separate from
+# KNOWN_SURFACES in ai_visibility_import: this is a SERP feature label, not an
+# AI-answer surface identifier.
+NEURO_BLOCK_FEATURE_MARKERS = frozenset(
+    {"neuro", "neuro_block", "neuro_answer"}
+)
 
 
 class SerpRequestError(ValueError):
@@ -221,10 +228,25 @@ class SerpAdapter:
         request = self.request_descriptor(slot)
         page = self._post(request)
         results = _rows(page)
-        metadata = self._metadata(slot, request, page, results, effective_at)
         config = competitor_config or self.competitor_config
+        neuro_block = neuro_block_state(page, results)
+        metadata = self._metadata(
+            slot, request, page, results, effective_at,
+            neuro_block=neuro_block, competitor_config=config,
+        )
+        # None means "not measured": the provider does not expose the block or
+        # exposes it without cited sources. An absent block means no citation.
+        if neuro_block is None or (neuro_block["present"] and not neuro_block["cited_hosts"]):
+            cited_hosts = None
+        else:
+            cited_hosts = frozenset(neuro_block["cited_hosts"])
         observations = [
-            self._rank_observation(slot, metadata, row, raw_position=index, competitor_config=config)
+            self._rank_observation(
+                slot, metadata, row,
+                raw_position=index,
+                competitor_config=config,
+                neuro_block_cited_hosts=cited_hosts,
+            )
             for index, row in enumerate(results, start=1)
         ]
         metadata["rows_received"] = len(observations)
@@ -247,6 +269,9 @@ class SerpAdapter:
         page: dict[str, Any],
         rows: list[dict[str, Any]],
         effective_at: str,
+        *,
+        neuro_block: dict[str, Any] | None = None,
+        competitor_config: CompetitorConfig | None = None,
     ) -> dict[str, Any]:
         features_supported = any(_feature_labels(row) for row in rows)
         unsupported: dict[str, str] = {}
@@ -254,6 +279,9 @@ class SerpAdapter:
             unsupported["device"] = "provider_not_supported"
         if not features_supported:
             unsupported["serp_features"] = "not_exposed_by_fixture_or_api"
+        if neuro_block is None:
+            unsupported["neuro_block"] = "not_exposed_by_fixture_or_api"
+        neuro_block_metadata = _neuro_block_metadata(neuro_block, competitor_config)
         return {
             "source": "serp",
             "provider": slot.provider,
@@ -280,6 +308,8 @@ class SerpAdapter:
             "protocol_hash": slot.protocol_hash,
             "request_id": str(page.get("request_id") or "__all__"),
             "serp_features_supported": features_supported,
+            "neuro_block_supported": neuro_block is not None,
+            "neuro_block": neuro_block_metadata,
             "unsupported_metadata": unsupported,
             "quality": {
                 "protocol_hash": slot.protocol_hash,
@@ -296,6 +326,7 @@ class SerpAdapter:
         *,
         raw_position: int,
         competitor_config: CompetitorConfig | None,
+        neuro_block_cited_hosts: frozenset[str] | None = None,
     ) -> dict[str, Any]:
         url = str(row.get("url") or "")
         host = normalized_host(url)
@@ -333,6 +364,13 @@ class SerpAdapter:
             "title": _optional_str(row.get("title")),
             "snippet": _optional_str(row.get("snippet")),
             "serp_features": _feature_labels(row),
+            # None when the provider/fixture does not expose the neuro block at
+            # all: "not measured" must not read as "content absent".
+            "neuro_block_cited": (
+                host in neuro_block_cited_hosts
+                if neuro_block_cited_hosts is not None
+                else None
+            ),
             "classification": competitor_metadata["classification"],
             "competitor_id": competitor_metadata["competitor_id"],
             "competitor_name": competitor_metadata["competitor_name"],
@@ -560,7 +598,7 @@ def doctor_serp_source(
         errors.append("credential token is not present")
     return {
         "ok": config_shape and (token_present if credential_env else True),
-        "live_checked": bool(live and False),
+        "live_checked": False,
         "checks": {
             "config_shape": config_shape,
             "token_present": token_present,
@@ -595,8 +633,7 @@ def normalized_host(url_or_host: str) -> str:
     value = url_or_host.strip()
     parsed = urlparse(value if "://" in value else f"https://{value}")
     host = (parsed.hostname or "").casefold().strip(".")
-    if host.startswith("www."):
-        host = host[4:]
+    host = host.removeprefix("www.")
     return host
 
 
@@ -863,6 +900,74 @@ def _feature_labels(row: dict[str, Any]) -> list[str]:
     if not isinstance(features, list):
         return []
     return [str(item) for item in features if str(item)]
+
+
+def neuro_block_state(
+    page: dict[str, Any], rows: list[dict[str, Any]]
+) -> dict[str, Any] | None:
+    """Neuro-block (Yandex AI answer block) state for one fetched SERP page.
+
+    Shared by the slot adapter and the live audit normalization path in
+    `competitors.py`, so real collections run the same detector as fixtures.
+
+    Returns None when neither the page payload nor any result row exposes the
+    block — "not measured" is recorded via `unsupported_metadata`, never folded
+    into "block absent". Cited hosts come from the page-level `neuro_block`
+    source list and from rows tagged with a neuro feature marker.
+    """
+    exposed = False
+    present = False
+    cited: set[str] = set()
+    block = page.get("neuro_block")
+    if block is not None:
+        exposed = True
+        if isinstance(block, dict):
+            present = bool(block.get("present", True))
+            raw_sources = block.get("sources", block.get("urls"))
+            if isinstance(raw_sources, list):
+                for item in raw_sources:
+                    host = normalized_host(
+                        str(item.get("url") or "") if isinstance(item, dict) else str(item)
+                    )
+                    if host:
+                        cited.add(host)
+        else:
+            present = bool(block)
+    for row in rows:
+        labels = {label.casefold() for label in _feature_labels(row)}
+        if labels & NEURO_BLOCK_FEATURE_MARKERS:
+            exposed = True
+            present = True
+            host = normalized_host(str(row.get("url") or ""))
+            if host:
+                cited.add(host)
+    if not exposed:
+        return None
+    return {"present": present, "cited_hosts": sorted(cited)}
+
+
+def _neuro_block_metadata(
+    neuro_block: dict[str, Any] | None,
+    competitor_config: CompetitorConfig | None,
+) -> dict[str, Any]:
+    if neuro_block is None:
+        return {"present": None, "cited_hosts": [], "owned_present": None}
+    owned_present: bool | None = None
+    if not neuro_block["present"]:
+        owned_present = False
+    elif neuro_block["cited_hosts"] and competitor_config is not None:
+        owned_present = any(
+            _domain_matches(host, pattern)
+            for host in neuro_block["cited_hosts"]
+            for pattern in competitor_config.owned_domains
+        )
+    return {
+        "present": neuro_block["present"],
+        "cited_hosts": neuro_block["cited_hosts"],
+        # None = block exists (or is unmeasured) but its sources are not
+        # exposed, or no owned-domain config was provided.
+        "owned_present": owned_present,
+    }
 
 
 def _optional_str(value: Any) -> str | None:

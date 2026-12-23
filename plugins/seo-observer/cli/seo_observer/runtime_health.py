@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import json
 import os
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -23,12 +23,12 @@ _OK_STATUSES = frozenset({"ok"})  # cli._write_collect_results success status
 
 
 def _iso(value: datetime) -> str:
-    return value.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return value.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _parse_iso(value: str) -> datetime:
     """Parse an ISO timestamp; naive or unparsable values raise ValueError."""
-    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    parsed = datetime.fromisoformat(value)
     if parsed.tzinfo is None:
         raise ValueError("timestamp has no timezone")
     return parsed
@@ -55,7 +55,7 @@ def _day_statuses(day_payload: Any) -> dict[str, str]:
 
 
 def _collect_record(payload: dict[str, Any], required: dict[str, bool], finished_at: datetime) -> dict[str, Any]:
-    days = payload.get("days") if isinstance(payload.get("days"), list) else []
+    days = payload["days"] if isinstance(payload.get("days"), list) else []
     per_source: dict[str, bool] = {name: bool(days) for name in required}
     for day_payload in days:
         statuses = _day_statuses(day_payload)
@@ -131,7 +131,7 @@ def _receipt_produced_at(exports_dir: Path, name: str) -> datetime | None:
 def evaluate_health(*, state_file: Path, exports_dir: Path, now: datetime) -> tuple[int, dict]:
     try:
         return _evaluate_health(state_file=state_file, exports_dir=exports_dir, now=now)
-    except Exception:
+    except Exception:  # noqa: BLE001 - health probe must always yield a machine-readable status
         # The /health endpoint must never answer 500; the exception text is
         # deliberately not included (it may carry paths or other internals).
         return 503, {
@@ -146,7 +146,7 @@ def evaluate_health(*, state_file: Path, exports_dir: Path, now: datetime) -> tu
 
 
 def _evaluate_health(*, state_file: Path, exports_dir: Path, now: datetime) -> tuple[int, dict]:
-    now_utc = now.astimezone(timezone.utc)
+    now_utc = now.astimezone(UTC)
     reasons: list[str] = []
     collects, read_reason = _read_collects(state_file)
     if read_reason is not None:
@@ -172,8 +172,8 @@ def _evaluate_health(*, state_file: Path, exports_dir: Path, now: datetime) -> t
                     sources[str(name)] = {"live": bool(block.get("live")), "required": bool(block.get("required"))}
         if len(collects) >= 2:
             previous, latest = collects[-2], collects[-1]
-            previous_sources = previous.get("sources") if isinstance(previous.get("sources"), dict) else {}
-            latest_sources = latest.get("sources") if isinstance(latest.get("sources"), dict) else {}
+            previous_sources = previous["sources"] if isinstance(previous.get("sources"), dict) else {}
+            latest_sources = latest["sources"] if isinstance(latest.get("sources"), dict) else {}
             for name in sorted(set(previous_sources) | set(latest_sources)):
                 before = previous_sources.get(name)
                 after = latest_sources.get(name)
@@ -214,7 +214,7 @@ def _evaluate_health(*, state_file: Path, exports_dir: Path, now: datetime) -> t
         serp = None
     try:
         if not isinstance(serp, dict) or not isinstance(serp.get("markets"), list):
-            raise ValueError("Invalid SERP markets structure")
+            raise ValueError("Invalid SERP markets structure")  # noqa: TRY004 - preserve ValueError for invalid serialized input
         if any(
             not isinstance(m, dict) or not isinstance(m.get("enabled"), bool)
             for m in serp["markets"]

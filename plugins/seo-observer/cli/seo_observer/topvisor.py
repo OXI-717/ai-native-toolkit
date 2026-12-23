@@ -23,10 +23,12 @@ Two properties of the vendor shape this module.
 from __future__ import annotations
 
 import math
+import re
+import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 from urllib.parse import urlparse
-
 
 TOPVISOR_BASE_URL = "https://api.topvisor.com"
 TOPVISOR_API_FAMILY = "topvisor_api"
@@ -41,6 +43,14 @@ TOPVISOR_REGIONS_ENDPOINT = "/v2/json/get/system_2/common/regions"
 # 10 pages).
 SNAPSHOT_PAGE_SIZE = 100
 SNAPSHOT_MAX_KEYWORDS = 20000
+
+DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+# A project check is a batch job on the vendor side: submission returns at once
+# and positions/snapshots appear minutes later. Polling without a deadline would
+# hang the CLI forever on a stuck project, so the wait is bounded.
+CHECK_POLL_SECONDS = 30.0
+CHECK_TIMEOUT_SECONDS = 1800.0
 
 # Vendor keys, from add/positions_2/searchers.
 SEARCHER_KEYS = {"yandex": 0, "google": 1, "youtube": 4, "bing": 5}
@@ -217,7 +227,7 @@ class TopvisorClient:
         total = 0.0
         for entry in prices.values():
             value = entry.get("price") if isinstance(entry, dict) else None
-            if isinstance(value, bool):
+            if value is None or isinstance(value, bool):
                 raise TopvisorError("Topvisor returned an invalid price")
             try:
                 price = float(value)
@@ -274,6 +284,95 @@ class TopvisorClient:
         ):
             raise TopvisorError("Topvisor project state is missing")
         return result[0]
+
+    def snapshot_dates(
+        self,
+        *,
+        project_id: int | str,
+        search_engine: str,
+        region_key: int | str,
+        region_lang: str,
+        device: str,
+        date1: str,
+        date2: str,
+    ) -> list[str]:
+        """Free read: which dates in [date1, date2] have stored snapshots.
+
+        `snapshots_2/history` reports `existsDates` only when asked, and may
+        include dates outside the requested range; both are normalized here so
+        callers compare against exactly the window they asked about. A response
+        without either date field is malformed, not "empty": treating it as
+        empty would let a vendor quirk masquerade as "no checks ever ran" and
+        trigger a paid run that was not needed.
+        """
+
+        result = self._call(
+            "POST",
+            TOPVISOR_SNAPSHOTS_ENDPOINT,
+            {
+                "project_id": int(project_id),
+                "searcher_key": searcher_key(search_engine),
+                "region_key": int(region_key),
+                "region_lang": region_lang,
+                "region_device": device_key(device),
+                "date1": date1,
+                "date2": date2,
+                "show_exists_dates": 1,
+                "limit": 1,
+            },
+        )
+        dates = result.get("existsDates") if isinstance(result, dict) else None
+        if dates is None and isinstance(result, dict):
+            dates = result.get("dates")
+        if not isinstance(dates, list) or any(
+            not isinstance(d, str) or not DATE_RE.fullmatch(d) for d in dates
+        ):
+            raise TopvisorError(
+                "Topvisor snapshots history did not report check dates"
+            )
+        return sorted({d for d in dates if date1 <= d <= date2})
+
+    def wait_for_check(
+        self,
+        *,
+        project_id: int | str,
+        check_date: str,
+        timeout_seconds: float = CHECK_TIMEOUT_SECONDS,
+        poll_seconds: float = CHECK_POLL_SECONDS,
+        sleep: Callable[[float], None] = time.sleep,
+        monotonic: Callable[[], float] = time.monotonic,
+        baseline_positions_time: str | None = None,
+    ) -> dict[str, Any]:
+        """Poll `project_state` until the check of `check_date` has completed.
+
+        Readiness mirrors `collect_market`: `status_positions == "0"` means the
+        vendor finished, and `positions_time` is the last completed check. A
+        timeout raises rather than returning half-ready data — the snapshot read
+        that follows a not-yet-finished check would look empty and complete.
+
+        `baseline_positions_time` is the pre-submission `positions_time` read
+        before the check was submitted: completion additionally requires it to
+        have advanced. Without that evidence an earlier same-day check would
+        satisfy the date predicate while the vendor has not yet switched
+        `status_positions` away from "0" for the new run, and the audit would
+        read snapshots that do not exist yet.
+        """
+
+        deadline = monotonic() + timeout_seconds
+        while True:
+            state = self.project_state(project_id=project_id)
+            positions_time = str(state.get("positions_time") or "")
+            if check_completed(state, check_date) and (
+                baseline_positions_time is None
+                or positions_time > str(baseline_positions_time)
+            ):
+                return state
+            if monotonic() >= deadline:
+                raise TopvisorError(
+                    f"Topvisor check for project {project_id} did not finish "
+                    f"within {timeout_seconds} seconds"
+                )
+            sleep(poll_seconds)
 
     def keyword_inventory(self, *, project_id):
         """Free inventory retaining IDs for explicit operator synchronization."""
@@ -448,6 +547,16 @@ class TopvisorClient:
         return snapshot
 
 
+def check_completed(state: dict[str, Any], check_date: str) -> bool:
+    """Vendor readiness: positions job idle and the last check is not older
+    than the requested date. Same predicate `collect_market` applies."""
+
+    return (
+        str(state.get("status_positions")) == "0"
+        and str(state.get("positions_time") or "")[:10] >= check_date
+    )
+
+
 def parse_snapshots(result: Any, *, date: str) -> dict[str, list[dict[str, Any]]]:
     """Normalize `get/snapshots_2/history` into rows the SERP adapter understands.
 
@@ -520,7 +629,7 @@ def _parse_snapshot_key(key: str) -> tuple[str, int] | None:
 
 def _host(url: str) -> str:
     host = urlparse(url).netloc.lower()
-    return host[4:] if host.startswith("www.") else host
+    return host.removeprefix("www.")
 
 
 @dataclass
@@ -565,6 +674,9 @@ class TopvisorSnapshotTransport:
                 region_lang=self.region_lang,
                 device=device,
                 date=self.date,
+                # require_date keeps "the vendor knows the keywords but never
+                # checked this date" from reading as an empty completed SERP.
+                require_date=True,
             )
         snapshot = self._cache[cache_key]
         keyword = str(json.get("query_text") or "")
@@ -623,9 +735,7 @@ class TopvisorSerpProviderAdapter:
         }
         try:
             page = self._transport.post_json("", json=payload, headers={})
-        except (
-            Exception
-        ) as exc:  # network/vendor — degrade to a status, not a traceback
+        except Exception as exc:  # noqa: BLE001 - map vendor transport failures to a status
             return {
                 "rows": [],
                 "quality": "unsupported",

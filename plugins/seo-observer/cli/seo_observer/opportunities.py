@@ -13,7 +13,6 @@ from typing import Any
 from seo_observer.crawl import _normalize_url
 from seo_observer.storage import SEOStorage, StorageError, resolve_raw_artifact_path
 
-
 EXPECTED_CTR_BY_POSITION: dict[int, float] = {
     1: 0.28,
     2: 0.15,

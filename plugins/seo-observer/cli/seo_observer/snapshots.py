@@ -10,7 +10,6 @@ from typing import Any
 from seo_observer import __version__
 from seo_observer.storage import SCHEMA_VERSION, SEOStorage
 
-
 SNAPSHOT_SCHEMA_VERSION = 1
 SNAPSHOT_RENDERER_VERSION = "snapshot-renderer-v1"
 REDACTED = "[redacted]"
@@ -170,9 +169,42 @@ def render_markdown_report(snapshot: dict[str, Any]) -> str:
             f"- {source}: {coverage['current_evidence_rows']} rows, "
             f"{len(coverage['logical_observation_keys'])} logical observations"
         )
+    lines.extend(_ai_surface_lines(snapshot))
     if snapshot["privacy"]["redactions"]:
         lines.extend(["", "## Privacy", f"- Redactions: {len(snapshot['privacy']['redactions'])}"])
     return "\n".join(lines) + "\n"
+
+
+def _ai_surface_lines(snapshot: dict[str, Any]) -> list[str]:
+    """Per-surface AI visibility states for the human-readable report.
+
+    A declared surface with no executed evidence is rendered as `missing`
+    instead of disappearing from the report; receipts that predate
+    `surface_states` render their surfaces with an explicit "not recorded"
+    state rather than a guessed one."""
+    receipt = snapshot.get("ai_visibility")
+    if not isinstance(receipt, dict):
+        return []
+    states = receipt.get("surface_states")
+    states = states if isinstance(states, dict) else {}
+    surfaces = receipt.get("surfaces")
+    surfaces = surfaces if isinstance(surfaces, list) else []
+    listed = {str(item) for item in surfaces} | {str(item) for item in states}
+    if not listed and receipt.get("surface"):
+        listed = {str(receipt["surface"])}
+    if not listed:
+        return []
+    lines = ["", "## AI Visibility Surfaces"]
+    for surface in sorted(listed):
+        state = states.get(surface)
+        if isinstance(state, dict):
+            lines.append(
+                f"- {surface}: {state.get('state')} "
+                f"({state.get('executed_prompts')}/{state.get('expected_prompts')} prompts executed)"
+            )
+        else:
+            lines.append(f"- {surface}: state not recorded")
+    return lines
 
 
 def render_telegram_summary(snapshot: dict[str, Any], *, max_chars: int = 900) -> str:
