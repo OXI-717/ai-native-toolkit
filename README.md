@@ -170,6 +170,8 @@ public edition: it depends on a private rule-audit module and BB inventory.
 
 **Level 4: Autonomous Agents** → `gh-issues`, `statusline` — session state and visibility for long autonomous runs (`statusline` is Claude Code only)
 
+If this toolkit is useful to you, consider giving [AI Native Toolkit](https://github.com/OXI-717/ai-native-toolkit) a star on GitHub.
+
 ## License
 
 MIT
